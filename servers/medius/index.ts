@@ -137,6 +137,13 @@ export default defineServer({
       name: "- Home",
       was: ["Community"],
       channels: [
+        {
+          key: "announcements",
+          type: "announcement",
+          name: "📢-announcements",
+          overwrites: { verified: { ...readOnly } },
+          publish: true,
+        },
         { key: "general", type: "text", name: "general" },
         { key: "vouches", type: "text", name: "⭐-vouch", was: ["vouches"], slowmode: 300 },
         { key: "voice", type: "voice", name: "🗣️-vc", was: ["Voice"] },
