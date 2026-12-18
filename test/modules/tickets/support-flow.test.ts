@@ -352,7 +352,7 @@ test("Still need help with the check on asks the questions, then opens with the 
   const b = fakeButton({ customId: `support_continue:${session.token}`, guild: made.guild });
   const router = new ComponentRouter(ticketsModule.components ?? [], ctx);
   await router.handle(b.interaction as unknown as ButtonInteraction);
-  expect(JSON.stringify(b.updates)).toContain("Question 1 of 1");
+  expect(JSON.stringify(b.editReplies)).toContain("Question 1 of 1");
   expect(countOpenTicketsByUser(ctx.db, GUILD_ID, USER.id)).toBe(0);
   const live = sessionFor(GUILD_ID, USER.id)!;
   expect(live.continuation).toMatchObject({
@@ -482,9 +482,9 @@ test("a short /ask question cannot bypass the ticket minimum description", async
   const b = fakeButton({ customId: `support_continue:${session.token}`, guild: made.guild });
   const router = new ComponentRouter(ticketsModule.components ?? [], ctx);
   await router.handle(b.interaction as unknown as ButtonInteraction);
-  expect(JSON.stringify(b.updates)).toContain("at least **10 words**");
+  expect(JSON.stringify(b.editReplies)).toContain("at least **10 words**");
   expect(countOpenTicketsByUser(ctx.db, GUILD_ID, USER.id)).toBe(0);
-  expect(b.wasDeferred()).toBe(false);
+  expect(b.wasDeferred()).toBe(true);
 });
 
 test("/ticket open for a member shows the docs screen before the check", async () => {
@@ -558,8 +558,20 @@ test("a cooldown reply clears the docs buttons", async () => {
   const b = fakeButton({ customId: `support_continue:${session.token}`, guild: made.guild });
   const router = new ComponentRouter(ticketsModule.components ?? [], ctx);
   await router.handle(b.interaction as unknown as ButtonInteraction);
-  const first = b.updates[0] as { components?: unknown[]; embeds?: unknown[] };
+  const first = b.editReplies[0] as { components?: unknown[]; embeds?: unknown[] };
   expect(first.components).toEqual([]);
   expect(JSON.stringify(first.embeds)).toContain("You can try again");
   expect(countOpenTicketsByUser(ctx.db, GUILD_ID, USER.id)).toBe(0);
+});
+
+test("Jev escalation is counted separately", async () => {
+  const { fetchImpl } = stubFetch({ jev: { needs: 0.9 } });
+  const ctx = supportContext(fetchImpl);
+  const { guild } = makeGuild();
+  await runAskCommand(ctx, guild);
+  expect(getSupportStats(ctx.db, GUILD_ID)).toEqual([
+    { metric: "area", key: "device", count: 1 },
+    { metric: "ask", key: "device", count: 1 },
+    { metric: "jev_escalate", key: "device", count: 1 },
+  ]);
 });

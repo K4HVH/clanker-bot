@@ -745,6 +745,39 @@ const spelling: Generator = {
   },
 };
 
+// Plurals: a fifth English family so five questions from English alone still come
+// from five different shapes. Wrong forms are the ones people actually write.
+const PLURALS = [
+  { one: "box", many: "boxes", wrong: ["boxs", "boxies", "box's"] },
+  { one: "child", many: "children", wrong: ["childs", "childrens", "child's"] },
+  { one: "mouse", many: "mice", wrong: ["mouses", "mices", "mouse's"] },
+  { one: "leaf", many: "leaves", wrong: ["leafs", "leafes", "leaf's"] },
+  { one: "city", many: "cities", wrong: ["citys", "cities'", "city's"] },
+  { one: "person", many: "people", wrong: ["persons", "peoples", "person's"] },
+  { one: "tooth", many: "teeth", wrong: ["tooths", "teeths", "tooth's"] },
+  { one: "potato", many: "potatoes", wrong: ["potatos", "potato's", "potatoes'"] },
+  { one: "knife", many: "knives", wrong: ["knifes", "knive's", "knifves"] },
+  { one: "hero", many: "heroes", wrong: ["heros", "hero's", "heroies"] },
+  { one: "story", many: "stories", wrong: ["storys", "story's", "storie's"] },
+  { one: "wolf", many: "wolves", wrong: ["wolfs", "wolve's", "wolfes"] },
+] as const;
+
+const plural: Generator = {
+  id: "plural",
+  category: "english",
+  generate(rng) {
+    const item = pick(rng, PLURALS);
+    return assemble(
+      rng,
+      plural,
+      `What is the correct plural of "${item.one}"?`,
+      item.many,
+      [...item.wrong],
+      `The plural of "${item.one}" is "${item.many}".`,
+    );
+  },
+};
+
 export const GENERATORS: Generator[] = [
   seq,
   inverseRate,
@@ -758,6 +791,7 @@ export const GENERATORS: Generator[] = [
   wordChoice,
   meaning,
   spelling,
+  plural,
 ];
 
 // ── Quiz assembly ───────────────────────────────────────────────────────────

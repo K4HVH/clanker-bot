@@ -58,6 +58,12 @@ test("rejects a reply with a malformed or empty row and respects the limit", asy
     });
   expect((await call([doc, { path: "/x", title: "X" }])).docs).toBeNull();
   expect((await call([{ ...doc, title: "  " }])).docs).toBeNull();
+  expect((await call([{ ...doc, kind: "external" }])).docs).toBeNull();
+  expect((await call([{ ...doc, kind: "bogus" }])).docs).toBeNull();
+  expect((await call([{ ...doc, kind: 2 }])).docs).toBeNull();
+  expect((await call([{ ...doc, section: "" }])).docs).toBeNull();
+  expect((await call([{ ...doc, url: "not a url" }])).docs).toBeNull();
+  expect((await call([{ ...doc, path: "guide/help" }])).docs).toBeNull();
   const out = await call([doc, { ...doc, path: "/y" }, { ...doc, path: "/z" }]);
   expect(out.docs!.map((d) => d.path)).toEqual(["/guide/help#logitech", "/y"]);
 });

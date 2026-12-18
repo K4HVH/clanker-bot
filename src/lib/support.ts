@@ -44,13 +44,26 @@ const KINDS = new Set<SupportDoc["kind"]>([
 function readDoc(raw: unknown): SupportDoc | null {
   if (!raw || typeof raw !== "object") return null;
   const r = raw as Record<string, unknown>;
-  if (!str(r.path) || !r.path.trim()) return null;
+  if (!str(r.path) || !r.path.startsWith("/")) return null;
   if (!str(r.title) || !r.title.trim()) return null;
   if (!str(r.text) || !r.text.trim()) return null;
+  if (!str(r.section) || !r.section.trim()) return null;
+  if (!str(r.kind) || !KINDS.has(r.kind as SupportDoc["kind"]) || r.kind === "other") return null;
   if (!str(r.url) || !r.url.trim()) return null;
-  if (!str(r.section)) return null;
-  const kind = str(r.kind) && KINDS.has(r.kind as SupportDoc["kind"]) ? (r.kind as SupportDoc["kind"]) : "other";
-  return { path: r.path, title: r.title, section: r.section, kind, text: r.text, url: r.url };
+  try {
+    const u = new URL(r.url);
+    if (u.protocol !== "https:" && u.protocol !== "http:") return null;
+  } catch {
+    return null;
+  }
+  return {
+    path: r.path,
+    title: r.title,
+    section: r.section,
+    kind: r.kind as SupportDoc["kind"],
+    text: r.text,
+    url: r.url,
+  };
 }
 
 export async function searchSupportDocs(opts: {

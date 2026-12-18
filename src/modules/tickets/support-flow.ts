@@ -233,9 +233,12 @@ async function continueToTicket(
 ): Promise<void> {
   session.finished = true;
   bumpSupportStat(ctx.db, guild.id, "continued", session.area ?? "unknown");
+  // Acknowledge before the member fetch and ticket creation: Discord drops the first
+  // response after 3 seconds, and the prompt is already marked finished.
+  await button.deferUpdate();
   const short = subjectDenial(session.description, minSubjectWords(ctx, guild.id));
   if (short) {
-    await button.update({
+    await button.editReply({
       embeds: [
         new EmbedBuilder().setColor(0xe74c3c).setTitle("Ticket not opened").setDescription(short),
       ],
@@ -245,7 +248,7 @@ async function continueToTicket(
   }
   const denial = quotaDenial(ctx, guild.id, user.id, false);
   if (denial) {
-    await button.update({
+    await button.editReply({
       embeds: [
         new EmbedBuilder().setColor(0xe74c3c).setTitle("Ticket not opened").setDescription(denial),
       ],
@@ -259,10 +262,9 @@ async function continueToTicket(
   };
   const gate = await gateTicket(ctx, guild, user, { kind: "command", subject: session.description, context });
   if (gate.kind === "stop") {
-    await button.update(updateFromReply(gate.reply));
+    await button.editReply(updateFromReply(gate.reply));
     return;
   }
-  await button.deferUpdate();
   const result = await openTicketFlow(ctx, guild, user, session.description, null, context);
   await button.editReply({
     embeds: [

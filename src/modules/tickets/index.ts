@@ -379,16 +379,13 @@ const openSub: Subcommand = {
         await interaction.reply({ content: short, flags: MessageFlags.Ephemeral });
         return;
       }
+      await interaction.deferReply({ flags: MessageFlags.Ephemeral });
       if (ctx.config.getEffective<boolean>(guild.id, CONFIG_KEYS.supportAssistEnabled)) {
-        await interaction.deferReply({ flags: MessageFlags.Ephemeral });
         await submitDescription(ctx, guild, opener, subject, interaction);
         return;
       }
-      const gate = await gateTicket(ctx, guild, opener, { kind: "command", subject });
-      if (gate.kind === "stop") {
-        await interaction.reply(gate.reply);
-        return;
-      }
+      await gateOrOpen(ctx, guild, opener, subject, undefined, interaction);
+      return;
     }
 
     await interaction.deferReply({ flags: MessageFlags.Ephemeral });

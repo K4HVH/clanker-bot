@@ -468,6 +468,14 @@ test("english frames never offer the answer twice, or a blank with no gap", () =
   }
 });
 
+test("five English questions come from five different families", () => {
+  for (let seed = 0; seed < 100; seed++) {
+    const quiz = buildQuiz(5, ["english"], makeRng(seed));
+    expect(quiz).toHaveLength(5);
+    expect(new Set(quiz.map((q) => q.generatorId)).size, `seed ${seed}`).toBe(5);
+  }
+});
+
 test("buildQuiz gives every enabled category a turn", () => {
   for (let seed = 0; seed < 200; seed++) {
     const quiz = buildQuiz(3, ["reasoning", "english"], makeRng(seed));

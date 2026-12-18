@@ -38,7 +38,7 @@ repeat them.
   swept by the existing five-minute scan, cleared by `/mod forget`), the embed and button
   rendering, `/ask`, and the two button handlers.
 - `support_stats` stores aggregate counters only: `ask`, `ticket_prompt`, `solved`,
-  `continued`, `area`, `search_error`, `jev_error`. No member ID or message text.
+  `continued`, `area`, `jev_escalate`, `search_error`, `jev_error`. No member ID or message text.
 - New config under `Support Assistant`: `support_assist_enabled` (off by default),
   `support_search_url`, `support_jev_url`, `support_answer_count` (1 to 5, default 3).
   Optional `JEV_API_KEY` in the environment sends a bearer token to jevos.
