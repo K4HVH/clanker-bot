@@ -13,6 +13,7 @@ import { publishModule } from "./publish";
 import { rolesModule } from "./roles";
 import { sayModule } from "./say";
 import { serverModule } from "./server";
+import { supportModule } from "./support";
 import { tagsModule } from "./tags";
 import { ticketsModule } from "./tickets";
 import { verificationModule } from "./verification";
@@ -32,6 +33,7 @@ export const modules: BotModule[] = [
   verificationModule,
   guardsModule,
   ticketsModule,
+  supportModule,
   tagsModule,
   sayModule,
   memesModule,

@@ -5,6 +5,7 @@ import {
   type ButtonInteraction,
   ButtonStyle,
   ChannelType,
+  type ChatInputCommandInteraction,
   type Client,
   EmbedBuilder,
   Events,
@@ -24,9 +25,6 @@ import type { AppContext } from "../../core/context";
 import type { BotModule, ComponentHandler, Listener } from "../../core/module";
 import {
   beginClose,
-  countOpenTicketsByUser,
-  createTicket,
-  firstOpenTicketByUser,
   getTicketByChannel,
   getTicketByNumber,
   listOpenTickets,
@@ -35,7 +33,8 @@ import {
   type TicketRecord,
   touchTicketActivity,
 } from "../../db/tickets";
-import { clearCheckResult, recordCheckPass } from "../../db/ticket-check";
+import { bumpSupportStat } from "../../db/support";
+import { clearCheckResult, getFamilyStats, recordCheckPass } from "../../db/ticket-check";
 import { CONFIG_KEYS } from "../../lib/config";
 import { panelMessage } from "../../lib/panels";
 import { userValue } from "../../lib/modlog";
@@ -46,16 +45,29 @@ import {
   gateTicket,
   readPolicy,
   sweepSessions,
-  takePassNote,
 } from "./check";
+import { openTicketChannels, openTicketFlow, quotaDenial } from "./open";
+import {
+  createPendingSupport,
+  forgetSupportSessions,
+  lookUpSupport,
+  renderSupportMessage,
+  supportComponents,
+  sweepSupportSessions,
+  updateFromReply,
+} from "./support-flow";
 import {
   isTicketStaff,
   minSubjectWords,
   sendToModLog,
   subjectDenial,
+  subjectLine,
   subjectModal,
   SUBJECT_MAX,
+  type TicketContext,
 } from "./shared";
+
+export { openTicketChannels } from "./open";
 
 const ACCESS = [
   PermissionFlagsBits.ViewChannel,
@@ -63,26 +75,14 @@ const ACCESS = [
   PermissionFlagsBits.ReadMessageHistory,
 ];
 
-// In-memory: open ticket channels (gates the activity listener cheaply) and channels
-// already warned about inactivity (avoids re-warning each scan). Rebuilt on startup.
-export const openTicketChannels = new Set<string>();
+// Channels already warned about inactivity (avoids re-warning each scan). Rebuilt on startup.
 const warnedTickets = new Set<string>();
-// Users currently in the middle of opening a ticket, to serialize creation so the
-// per-user open limit can't be beaten by submitting many modals at once.
-const opening = new Set<string>();
 
 const MAX_TRANSCRIPT_MESSAGES = 2000;
 
 // Plain-text form, for the transcript file: markdown and mentions are both dead weight there.
 function nameAndId(id: string, name?: string | null): string {
   return name ? `${name} (${id})` : id;
-}
-
-// A subject is optional, so it's stored as "" when skipped. Everywhere one is DISPLAYED
-// goes through here: embed fields and descriptions reject empty strings outright, and the
-// placeholder stays a display concern rather than baked into rows we can't reword later.
-function subjectLine(subject: string): string {
-  return subject.trim() || "(no subject)";
 }
 
 // Fetch the WHOLE ticket conversation OLDEST-first (paginating past Discord's 100/fetch cap).
@@ -111,12 +111,6 @@ async function fetchAllMessages(
     if (batch.size < 100) break;
   }
   return { messages: out, truncated };
-}
-
-function ticketButtons(): ActionRowBuilder<ButtonBuilder> {
-  return new ActionRowBuilder<ButtonBuilder>().addComponents(
-    new ButtonBuilder().setCustomId("ticket_close").setLabel("Close").setStyle(ButtonStyle.Danger),
-  );
 }
 
 // Decide whether a user may close a ticket. Staff always can; the opener can too, unless the
@@ -217,170 +211,62 @@ export async function closeTicketQuietly(channel: { id: string; delete(reason?: 
   );
 }
 
-// Whether `openerId` is out of ticket slots, as a message to show whoever asked. `via` is
-// set when staff are opening on that member's behalf, so the wording addresses them about
-// someone else. Shared by the panel button's pre-check and the open flow itself.
-function quotaDenial(
-  ctx: AppContext,
-  guildId: string,
-  openerId: string,
-  via: boolean,
-): string | null {
-  const max = ctx.config.getEffective<number>(guildId, CONFIG_KEYS.ticketMaxOpenPerUser);
-  const open = countOpenTicketsByUser(ctx.db, guildId, openerId);
-  if (open < max) return null;
-  const who = via ? `<@${openerId}> already has` : "You already have";
-  const what = open === 1 ? "an open ticket" : `${open} open tickets`;
-  const first = firstOpenTicketByUser(ctx.db, guildId, openerId);
-  return first
-    ? `${who} ${what} (max ${max}), starting with <#${first.channelId}>.`
-    : `${who} ${what} (max ${max}).`;
-}
+type EditReply = (options: Parameters<ChatInputCommandInteraction["editReply"]>[0]) => Promise<unknown>;
 
-// Shared open: enforce the per-user quota, create the private channel, persist the row
-// (rolling the channel back if that fails), post the opening message and audit it to the
-// mod-log. Used by the panel modal and /ticket open. `via` is set when staff opened this
-// on someone else's behalf: the ticket belongs to `opener` either way, and `via` only
-// records who pressed the button. Returns the channel id, or a message to show the caller.
-async function openTicketFlow(
+// Run the gate then open (or report why it didn't open) for a description that is
+// already collected. Shared by the modal, /ticket open and the docs screen fallback.
+async function gateOrOpen(
   ctx: AppContext,
   guild: Guild,
-  opener: User,
+  user: User,
   subject: string,
-  via: User | null,
-): Promise<{ ok: true; channelId: string } | { ok: false; message: string }> {
-  const guildId = guild.id;
-  // Serialize per opener so concurrent submits can't each pass the limit check and
-  // mass-create channels before any row commits.
-  const lock = `${guildId}:${opener.id}`;
-  if (opening.has(lock)) {
-    return {
-      ok: false,
-      message: via
-        ? `A ticket for <@${opener.id}> is already being opened. Hang on.`
-        : "You're already opening a ticket. Hang on.",
-    };
+  context: TicketContext | undefined,
+  edit: { editReply: EditReply },
+): Promise<void> {
+  const gate = await gateTicket(ctx, guild, user, { kind: "command", subject, context });
+  if (gate.kind === "stop") {
+    await edit.editReply(updateFromReply(gate.reply) as Parameters<EditReply>[0]);
+    return;
   }
-  opening.add(lock);
-  try {
-    const denial = quotaDenial(ctx, guildId, opener.id, via !== null);
-    if (denial) return { ok: false, message: denial };
+  const result = await openTicketFlow(ctx, guild, user, subject, null, context);
+  await edit.editReply({
+    embeds: [
+      new EmbedBuilder()
+        .setColor(result.ok ? 0x2ecc71 : 0xe74c3c)
+        .setTitle(result.ok ? "Ticket opened" : "Ticket not opened")
+        .setDescription(result.ok ? `Ticket opened: <#${result.channelId}>` : result.message),
+    ],
+    components: [],
+  });
+}
 
-    const categoryId = ctx.config.get<string>(guildId, CONFIG_KEYS.ticketCategoryId);
-    const staffRoleId = ctx.config.get<string>(guildId, CONFIG_KEYS.ticketStaffRoleId);
-
-    const overwrites: OverwriteResolvable[] = [
-      { id: guild.roles.everyone.id, deny: [PermissionFlagsBits.ViewChannel], type: OverwriteType.Role },
-      { id: opener.id, allow: ACCESS, type: OverwriteType.Member },
-    ];
-    if (staffRoleId) overwrites.push({ id: staffRoleId, allow: ACCESS, type: OverwriteType.Role });
-    // Whoever opened this for someone else may not hold the staff role (a ManageGuild admin,
-    // say), so grant them access explicitly rather than create a channel they can't see.
-    if (via) overwrites.push({ id: via.id, allow: ACCESS, type: OverwriteType.Member });
-    // And us: the @everyone deny above applies to the bot too, and a channel overwrite beats
-    // a guild-level permission, so without this we couldn't post in the ticket we just made
-    // unless we happen to be running as Administrator.
-    const meId = guild.members.me?.id ?? guild.client.user?.id;
-    if (meId) overwrites.push({ id: meId, allow: ACCESS, type: OverwriteType.Member });
-
-    // Creation fails for reasons an admin can fix (no Manage Channels, a deleted ticket
-    // category, the 500-channel guild cap), so say so instead of letting it throw: the
-    // panel-modal caller has already deferred, and its router won't answer a modal submit,
-    // which would leave the member on a "thinking…" spinner that never resolves.
-    const channel = await guild.channels
-      .create({
-        name: `ticket-${opener.username}`.slice(0, 90),
-        type: ChannelType.GuildText,
-        parent: categoryId ?? undefined,
-        permissionOverwrites: overwrites,
-      })
-      .catch((error: unknown) => {
-        ctx.logger.error("ticket: could not create the ticket channel", {
-          guildId,
-          categoryId,
-          error: error instanceof Error ? error.message : String(error),
-        });
-        return null;
-      });
-    if (!channel) {
-      return {
-        ok: false,
-        message:
-          "I couldn't create the ticket channel. Check that I have **Manage Channels** and that the configured ticket category still exists.",
-      };
-    }
-
-    let record: TicketRecord;
-    try {
-      record = createTicket(ctx.db, { guildId, channelId: channel.id, openerId: opener.id, subject });
-    } catch (error) {
-      // The channel exists but the row didn't land: roll it back so we don't orphan a
-      // ticket channel with no record (untracked, invisible to auto-close and the quota).
-      await channel.delete("ticket row insert failed").catch(() => {});
-      ctx.logger.error("ticket: failed to persist ticket row; rolled back channel", {
-        guildId,
-        error: error instanceof Error ? error.message : String(error),
-      });
-      return { ok: false, message: "Something went wrong opening the ticket. Please try again." };
-    }
-    openTicketChannels.add(channel.id);
-    // Rename with the authoritative ticket number now that we have it, e.g. "10-alex".
-    await channel.setName(`${record.ticketNumber}-${opener.username}`.slice(0, 90)).catch(() => {});
-
-    const embed = new EmbedBuilder()
-      .setTitle(`Ticket #${record.ticketNumber}`)
-      .setDescription(subjectLine(subject))
-      .addFields({ name: "Opened by", value: userValue(opener.id, opener.username) });
-    // Ping the opener too when someone else opened it for them: it's their ticket, and
-    // otherwise the first they'd know of it is stumbling into the channel.
-    if (via) embed.addFields({ name: "Opened via", value: userValue(via.id, via.username) });
-    const mentions = [staffRoleId ? `<@&${staffRoleId}>` : null, via ? `<@${opener.id}>` : null]
-      .filter((m): m is string => m !== null)
-      .join(" ");
-    // Past this point the row is committed and the ticket exists, so a failure here must
-    // not be reported as "opening failed": the member would retry and burn another slot of
-    // their quota on a ticket that's already open. Log it and hand back the channel.
-    await channel
-      .send({ content: mentions || undefined, embeds: [embed], components: [ticketButtons()] })
-      .catch((error: unknown) => {
-        ctx.logger.error("ticket: opened, but couldn't post the opening message", {
-          guildId,
-          channelId: channel.id,
-          error: error instanceof Error ? error.message : String(error),
-        });
-      });
-
-    // Audit the open to the mod-log (previously only closes were logged there).
-    const logEmbed = new EmbedBuilder()
-      .setColor(0x2ecc71)
-      .setTitle(`Ticket #${record.ticketNumber} opened`)
-      .addFields({ name: "Opened by", value: userValue(opener.id, opener.username) });
-    if (via) logEmbed.addFields({ name: "Opened via", value: userValue(via.id, via.username) });
-    logEmbed.addFields(
-      // Mention (a live link while open) + the name, so the entry still reads after the
-      // channel is deleted on close (the mention would become "#unknown").
-      { name: "Channel", value: `<#${channel.id}> (\`${channel.name}\`)` },
-      { name: "Subject", value: subjectLine(subject) },
-    );
-    // How they did on the check, when one was sat for this ticket. This is what tells
-    // the owner whether the bar is set right, rather than only seeing who failed.
-    // Only for a ticket they opened themselves: staff opening one with `for:` skips the
-    // check entirely, so attaching the member's pass to it would report a check that had
-    // nothing to do with this ticket, and consume the note the member's ticket needed.
-    const check = via ? undefined : takePassNote(guildId, opener.id);
-    if (check) {
-      logEmbed.addFields({
-        name: "Check",
-        value: `${check.correct}/${check.total} in ${Math.round(check.elapsedMs / 1000)}s`,
-      });
-    }
-    logEmbed.setTimestamp(new Date());
-    await sendToModLog(ctx, guild, { embeds: [logEmbed] });
-
-    return { ok: true, channelId: channel.id };
-  } finally {
-    opening.delete(lock);
+async function submitDescription(
+  ctx: AppContext,
+  guild: Guild,
+  user: User,
+  subject: string,
+  edit: { editReply: EditReply },
+): Promise<void> {
+  if (!ctx.config.getEffective<boolean>(guild.id, CONFIG_KEYS.supportAssistEnabled)) {
+    await gateOrOpen(ctx, guild, user, subject, undefined, edit);
+    return;
   }
+  const result = await lookUpSupport(ctx, guild.id, subject);
+  bumpSupportStat(ctx.db, guild.id, "ticket_prompt", result.decision?.area ?? "unknown");
+  if (result.docs === null) {
+    await gateOrOpen(ctx, guild, user, subject, { area: result.decision?.area }, edit);
+    return;
+  }
+  const session = createPendingSupport({
+    guildId: guild.id,
+    userId: user.id,
+    description: subject,
+    docs: result.docs,
+    helpUrl: result.helpUrl,
+    searchFailed: false,
+    area: result.decision?.area,
+  });
+  await edit.editReply(renderSupportMessage(session, "ticket"));
 }
 
 // ── Subcommands ──────────────────────────────────────────────────────────────
@@ -481,22 +367,21 @@ const openSub: Subcommand = {
 
     const subject = interaction.options.getString("subject") ?? "";
     // Staff opening on someone's behalf have already decided that person needs a ticket,
-    // so `via` skips the check entirely.
+    // so `via` skips the docs screen and the check entirely.
     if (!via) {
-      // Cheapest refusal first: being told you are at your limit after writing a
-      // description, or after answering three questions, is what makes someone give up on
-      // the whole thing.
       const denial = quotaDenial(ctx, guild.id, opener.id, false);
       if (denial) {
         await interaction.reply({ content: denial, flags: MessageFlags.Ephemeral });
         return;
       }
-      // The modal cannot enforce anything here: this subject arrived as a command option.
-      // Checked before the questions, so a two-word one is refused straight away rather
-      // than after a quiz that was never going to end in a ticket.
       const short = subjectDenial(subject, minSubjectWords(ctx, guild.id));
       if (short) {
         await interaction.reply({ content: short, flags: MessageFlags.Ephemeral });
+        return;
+      }
+      if (ctx.config.getEffective<boolean>(guild.id, CONFIG_KEYS.supportAssistEnabled)) {
+        await interaction.deferReply({ flags: MessageFlags.Ephemeral });
+        await submitDescription(ctx, guild, opener, subject, interaction);
         return;
       }
       const gate = await gateTicket(ctx, guild, opener, { kind: "command", subject });
@@ -711,6 +596,39 @@ const checkSub: Subcommand = {
   },
 };
 
+// Staff view of the per-family results, so the check's difficulty can be tuned from data
+// rather than from which questions felt hard.
+const statsSub: Subcommand = {
+  description: "Show ticket check results by question family (staff).",
+  async execute(interaction, ctx) {
+    const guild = interaction.guild;
+    if (!guild) {
+      await interaction.reply({ content: "Run this in the server.", flags: MessageFlags.Ephemeral });
+      return;
+    }
+    if (!(await isTicketStaff(guild, interaction.user.id, ctx))) {
+      await interaction.reply({
+        content: "Only staff can see ticket check results.",
+        flags: MessageFlags.Ephemeral,
+      });
+      return;
+    }
+    const rows = getFamilyStats(ctx.db, guild.id);
+    if (rows.length === 0) {
+      await interaction.reply({ content: "No completed ticket checks yet.", flags: MessageFlags.Ephemeral });
+      return;
+    }
+    const lines = rows
+      .sort((a, b) => a.generatorId.localeCompare(b.generatorId))
+      .map((r) => `\`${r.generatorId}\`: ${r.correct}/${r.total} (${Math.round((100 * r.correct) / r.total)}%)`);
+    const embed = new EmbedBuilder()
+      .setColor(0x2980b9)
+      .setTitle("Ticket check results")
+      .setDescription(lines.join("\n"));
+    await interaction.reply({ embeds: [embed], flags: MessageFlags.Ephemeral });
+  },
+};
+
 // ── Buttons ──────────────────────────────────────────────────────────────────
 
 const openHandler: ComponentHandler = {
@@ -726,51 +644,28 @@ const openHandler: ComponentHandler = {
       await button.reply({ content: denial, flags: MessageFlags.Ephemeral });
       return;
     }
-    // Quota first, then the check: nobody should answer questions only to be told they
-    // already have too many tickets open.
-    const gate = await gateTicket(ctx, button.guild, button.user, { kind: "panel" });
-    if (gate.kind === "stop") {
-      await button.reply(gate.reply);
-      return;
-    }
-    await button.showModal(subjectModal(false, minSubjectWords(ctx, button.guild.id)));
+    // Description first: the docs search and the check need it, and a quota check stays
+    // before any typing.
+    await button.showModal(subjectModal(minSubjectWords(ctx, button.guild.id)));
   },
 };
 
 const modalHandler: ComponentHandler = {
   customId: "ticket_modal",
   type: "modal",
-  // "ticket_modal" from the panel button, "ticket_modal:check" off a passed check.
-  match: "prefix",
   async handle(interaction, ctx) {
     const modal = interaction as ModalSubmitInteraction;
     if (!modal.guild) return;
-    // Off a passed check this modal belongs to the ephemeral question message, so update
-    // it in place instead of leaving the answered question on screen under a second
-    // reply. Off the panel button it belongs to the PUBLIC panel message, which must be
-    // left alone: see subjectModal() for why the source message can't tell us which.
-    const fromCheck = modal.customId.endsWith(":check");
-    if (fromCheck && modal.isFromMessage()) await modal.deferUpdate();
-    else await modal.deferReply({ flags: MessageFlags.Ephemeral });
-    // The subject input is optional, so Discord may send it back empty (or, in principle,
-    // not at all: getTextInputValue throws on a missing field). Both mean "no subject".
+    await modal.deferReply({ flags: MessageFlags.Ephemeral });
     const subject = modal.fields.fields.has("subject")
       ? modal.fields.getTextInputValue("subject")
       : "";
-    // Discord's minimum is a character count, so a long enough string of nothing much
-    // still reaches us. This is where the words are actually counted.
     const short = subjectDenial(subject, minSubjectWords(ctx, modal.guild.id));
     if (short) {
       await modal.editReply({ content: short, embeds: [], components: [] });
       return;
     }
-    const result = await openTicketFlow(ctx, modal.guild, modal.user, subject, null);
-    // Clearing both is what removes the answered question when this came from a check.
-    await modal.editReply({
-      content: result.ok ? `Ticket opened: <#${result.channelId}>` : result.message,
-      embeds: [],
-      components: [],
-    });
+    await submitDescription(ctx, modal.guild, modal.user, subject, modal);
   },
 };
 
@@ -889,6 +784,7 @@ const onReady: Listener<Events.ClientReady> = {
       // take the process down instead.
       try {
         sweepSessions(ctx, Date.now());
+        sweepSupportSessions(Date.now());
       } catch (error) {
         ctx.logger.error("ticket: sweeping abandoned checks failed", {
           error: error instanceof Error ? error.message : String(error),
@@ -957,7 +853,10 @@ async function scanInactivity(ctx: AppContext, client: Client, now: number): Pro
 }
 
 export const ticketsModule: BotModule = {
-  forget: (_ctx, guildId, userId) => clearCheckSession(guildId, userId),
+  forget: (_ctx, guildId, userId) => {
+    clearCheckSession(guildId, userId);
+    forgetSupportSessions(guildId, userId);
+  },
   name: "tickets",
   commands: [
     featureCommand({
@@ -972,12 +871,14 @@ export const ticketsModule: BotModule = {
         remove: removeSub,
         transcript: transcriptSub,
         check: checkSub,
+        stats: statsSub,
       },
     }),
   ],
   listeners: [onMessage, onChannelDelete, onReady] as Listener[],
   components: [
     ...checkComponents(openTicketFlow),
+    ...supportComponents,
     openHandler,
     modalHandler,
     closeHandler,

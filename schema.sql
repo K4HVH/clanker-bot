@@ -86,6 +86,26 @@ CREATE TABLE IF NOT EXISTS ticket_check_results (
   PRIMARY KEY (guild_id, user_id)
 ) WITHOUT ROWID;
 
+-- Per-question-family totals for the ticket intelligence check. No member identity is
+-- stored: this only shows which families are failing people.
+CREATE TABLE IF NOT EXISTS ticket_check_family_stats (
+  guild_id     TEXT    NOT NULL,
+  generator_id TEXT    NOT NULL,
+  correct      INTEGER NOT NULL DEFAULT 0,
+  total        INTEGER NOT NULL DEFAULT 0,
+  PRIMARY KEY (guild_id, generator_id)
+) WITHOUT ROWID;
+
+-- Counters for the support assistant (docs looked up, solved, continued, areas, errors).
+-- Aggregate only: no member identity or message text is stored.
+CREATE TABLE IF NOT EXISTS support_stats (
+  guild_id TEXT    NOT NULL,
+  metric   TEXT    NOT NULL,
+  key      TEXT    NOT NULL,
+  count    INTEGER NOT NULL DEFAULT 0,
+  PRIMARY KEY (guild_id, metric, key)
+) WITHOUT ROWID;
+
 -- Canned-response tags (FAQ answers).
 CREATE TABLE IF NOT EXISTS tags (
   guild_id   TEXT    NOT NULL,

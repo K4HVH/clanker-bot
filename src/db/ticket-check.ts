@@ -1,5 +1,5 @@
-import { type BotDatabase, one, run } from "../db/index";
-import type { CheckResult } from "../lib/ticket-check";
+import { type BotDatabase, many, one, run } from "../db/index";
+import type { CheckQuestion, CheckResult } from "../lib/ticket-check";
 
 // One row per member per guild: when they last passed the ticket intelligence check
 // (for the pass-validity window) and when they last failed (for the cooldown). The
@@ -63,4 +63,42 @@ export function recordCheckFail(
 // next ticket they open starts the check from scratch.
 export function clearCheckResult(db: BotDatabase, guildId: string, userId: string): void {
   run(db, "DELETE FROM ticket_check_results WHERE guild_id = ? AND user_id = ?", guildId, userId);
+}
+
+
+// Per-family aggregate results, incremented once when a run ends (pass, fail or timeout).
+// A question counts as correct only when the answer chosen matches its key; an unanswered
+// question on timeout counts in the total, so the family's rate reflects the clock too.
+export function recordFamilyResults(
+  db: BotDatabase,
+  guildId: string,
+  questions: readonly Pick<CheckQuestion, "generatorId" | "answerIndex">[],
+  answers: readonly number[],
+): void {
+  const stmt = db.query(
+    `INSERT INTO ticket_check_family_stats (guild_id, generator_id, correct, total)
+     VALUES (?, ?, ?, ?)
+     ON CONFLICT (guild_id, generator_id) DO UPDATE SET
+       correct = correct + excluded.correct, total = total + excluded.total`,
+  );
+  const write = db.transaction(() => {
+    for (let i = 0; i < questions.length; i++) {
+      const q = questions[i]!;
+      stmt.run(guildId, q.generatorId, answers[i] === q.answerIndex ? 1 : 0, 1);
+    }
+  });
+  write();
+}
+
+export function getFamilyStats(
+  db: BotDatabase,
+  guildId: string,
+): { generatorId: string; correct: number; total: number }[] {
+  return many<{ generatorId: string; correct: number; total: number }>(
+    db,
+    `SELECT generator_id AS generatorId, correct, total
+     FROM ticket_check_family_stats WHERE guild_id = ?
+     ORDER BY generator_id`,
+    guildId,
+  );
 }

@@ -2,8 +2,10 @@ import { expect, test } from "bun:test";
 import {
   clearCheckResult,
   getCheckResult,
+  getFamilyStats,
   recordCheckFail,
   recordCheckPass,
+  recordFamilyResults,
 } from "../../src/db/ticket-check";
 import { makeTestDb } from "../helpers/db";
 
@@ -57,4 +59,19 @@ test("clearing one member leaves the others alone", () => {
   expect(getCheckResult(db, "g", "alice")).toBeUndefined();
   expect(getCheckResult(db, "g", "bob")?.fails).toBe(1);
   expect(getCheckResult(db, "other-guild", "alice")?.passedAt).toBe(300);
+});
+
+test("recordFamilyResults accumulates per family without member identity", () => {
+  const db = makeTestDb();
+  const qs = [
+    { generatorId: "seq", answerIndex: 1 },
+    { generatorId: "spelling", answerIndex: 2 },
+  ];
+  recordFamilyResults(db, "g", qs, [1, 0]);
+  recordFamilyResults(db, "g", qs, [0]);
+  expect(getFamilyStats(db, "g")).toEqual([
+    { generatorId: "seq", correct: 1, total: 2 },
+    { generatorId: "spelling", correct: 0, total: 2 },
+  ]);
+  expect(getFamilyStats(db, "other")).toEqual([]);
 });

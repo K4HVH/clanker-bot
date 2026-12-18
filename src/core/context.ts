@@ -8,4 +8,6 @@ export interface AppContext {
   logger: Logger;
   env: Env;
   config: ConfigService;
+  // Tests inject a stub fetch; production uses the global one.
+  fetch?: typeof fetch;
 }

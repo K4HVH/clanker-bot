@@ -155,6 +155,14 @@ test("inverse-rate: the key is the inverse-proportion answer, always whole", () 
   }
 });
 
+test("set-overlap asks how many did both, in words", () => {
+  const gen = GENERATORS.find((g) => g.id === "set-overlap")!;
+  for (let seed = 0; seed < 100; seed++) {
+    const q = gen.generate(makeRng(seed));
+    expect(q.prompt, `seed ${seed}`).toMatch(/How many .*both/);
+  }
+});
+
 test("set-overlap: the key is inclusion-exclusion and the figures are consistent", () => {
   const gen = GENERATORS.find((g) => g.id === "set-overlap")!;
   for (let seed = 0; seed < SEEDS; seed++) {
@@ -314,6 +322,26 @@ test("multi-step: the key survives every step, in order", () => {
 });
 
 // ── quiz assembly ───────────────────────────────────────────────────────────
+
+test("every generator explains its answer", () => {
+  for (const gen of GENERATORS) {
+    for (let seed = 0; seed < 50; seed++) {
+      const q = gen.generate(makeRng(seed));
+      expect(q.explain.trim().length, `${gen.id} seed ${seed}`).toBeGreaterThan(10);
+    }
+  }
+});
+
+test("buildQuiz carries at most one hard family per quiz", () => {
+  const hard = new Set(GENERATORS.filter((g) => g.difficulty === "hard").map((g) => g.id));
+  expect(hard.has("seq")).toBe(true);
+  expect(hard.has("set-overlap")).toBe(true);
+  for (let seed = 0; seed < 500; seed++) {
+    const quiz = buildQuiz(3, ["reasoning", "english"], makeRng(seed));
+    expect(quiz.filter((q) => hard.has(q.generatorId)).length, `seed ${seed}`).toBeLessThanOrEqual(1);
+    expect(new Set(quiz.map((q) => q.generatorId)).size, `seed ${seed}`).toBe(quiz.length);
+  }
+});
 
 test("buildQuiz returns the asked-for count without repeating a family", () => {
   const quiz = buildQuiz(3, ["reasoning"], makeRng(7));

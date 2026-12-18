@@ -16,6 +16,19 @@ import { CONFIG_KEYS } from "../../lib/config";
 
 export const SUBJECT_MAX = 300;
 
+// What the support helper learned before the ticket was opened: docs already shown (so
+// staff don't repeat them, and the transcript keeps them) and the Jev area when known.
+export interface TicketContext {
+  docs?: { title: string; url: string }[];
+  area?: string;
+}
+
+// A subject is optional (stored as "" when skipped). Everywhere one is DISPLAYED goes
+// through here: embed fields and descriptions reject empty strings outright.
+export function subjectLine(subject: string): string {
+  return subject.trim() || "(no subject)";
+}
+
 export async function isTicketStaff(
   guild: Guild,
   userId: string,
@@ -65,18 +78,12 @@ export function subjectDenial(subject: string, minWords: number): string | null 
   );
 }
 
-// The panel's "what do you need help with" prompt. Shown either straight off the Open
-// Ticket button, or off the last answer of a passed check.
-//
-// Those two need different responses, and the custom id is what tells them apart. A modal
-// opened from ANY message component arrives with that component's message attached, so
-// "did this come from a message?" cannot distinguish them: answering the panel button's
-// modal with an update would edit the public panel message itself and wipe the panel for
-// the whole server. The check's question message is ephemeral and IS the thing to edit.
-export function subjectModal(fromCheck = false, minWords = 0): ModalBuilder {
+// The panel's description prompt: collected before the docs search and the intelligence
+// check, so the bot can look up the problem before deciding whether a ticket is needed.
+export function subjectModal(minWords = 0): ModalBuilder {
   const subject = new TextInputBuilder()
     .setCustomId("subject")
-    .setLabel(minWords > 0 ? "What do you need help with?" : "What do you need help with? (optional)")
+    .setLabel(minWords > 0 ? "Describe the problem" : "Describe the problem (optional)")
     .setStyle(TextInputStyle.Paragraph)
     .setMaxLength(SUBJECT_MAX)
     .setRequired(minWords > 0);
@@ -90,7 +97,7 @@ export function subjectModal(fromCheck = false, minWords = 0): ModalBuilder {
     );
   }
   return new ModalBuilder()
-    .setCustomId(fromCheck ? "ticket_modal:check" : "ticket_modal")
+    .setCustomId("ticket_modal")
     .setTitle("Open a ticket")
     .addComponents(new ActionRowBuilder<TextInputBuilder>().addComponents(subject));
 }

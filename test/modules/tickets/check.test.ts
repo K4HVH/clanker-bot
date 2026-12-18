@@ -8,7 +8,7 @@ import type {
 } from "discord.js";
 import { ComponentRouter } from "../../../src/core/component-router";
 import type { AppContext } from "../../../src/core/context";
-import { getCheckResult, recordCheckFail, recordCheckPass } from "../../../src/db/ticket-check";
+import { getCheckResult, getFamilyStats, recordCheckFail, recordCheckPass, recordFamilyResults } from "../../../src/db/ticket-check";
 import { ticketsModule } from "../../../src/modules/tickets";
 import { CONFIG_KEYS } from "../../../src/lib/config";
 import { type CheckQuestion, cooldownMs } from "../../../src/lib/ticket-check";
@@ -83,6 +83,7 @@ const question = (answerIndex: number): CheckQuestion => ({
   prompt: "p",
   choices: ["a", "b", "c", "d"],
   answerIndex,
+  explain: "the explanation",
 });
 
 const NOW = 5_000_000;
@@ -92,7 +93,7 @@ const session = (answers: number[], seconds = 180) =>
     userId: "u",
     questions: answers.map(question),
     seconds,
-    continuation: { kind: "panel" },
+    continuation: { kind: "command", subject: "thing is broken" },
     now: NOW,
   });
 
@@ -212,6 +213,7 @@ test("an abandoned session is swept and counts as a failure", () => {
     failedAt: NOW + 61_000,
     fails: 1,
   });
+  expect(getFamilyStats(ctx.db, "g")).toEqual([{ generatorId: "stub", correct: 0, total: 1 }]);
 });
 
 // ── gateTicket, against a stubbed guild ─────────────────────────────────────
@@ -224,13 +226,18 @@ const USER: User = { id: "u1", username: "alex" } as unknown as User;
 function stubGuild(opts: { manageGuild?: boolean; roles?: string[] } = {}): Guild {
   return {
     id: GUILD_ID,
+    name: "Test",
+    roles: { everyone: { id: "everyone" } },
     members: {
+      me: { id: "bot" },
       fetch: async (id: string) => ({
         id,
         permissions: { has: () => id === "staff" || (opts.manageGuild ?? false) },
         roles: { cache: new Map((id === USER.id ? (opts.roles ?? []) : []).map((r) => [r, {}])) },
       }),
     },
+    client: { user: { id: "bot" } },
+    channels: { create: async () => null },
   } as unknown as Guild;
 }
 
@@ -240,7 +247,7 @@ function gatedContext(): AppContext {
   return ctx;
 }
 
-const PANEL: Continuation = { kind: "panel" };
+const PANEL: Continuation = { kind: "command", subject: "my thing is broken" };
 
 // The session store is module state, and a check now RESUMES rather than being replaced,
 // so one test's abandoned quiz would otherwise be handed to the next.
@@ -296,18 +303,13 @@ test("gateTicket lets a recent pass straight through", async () => {
   expect((await gateTicket(ctx, stubGuild(), USER, PANEL)).kind).toBe("allow");
 });
 
-// ── the subject modal, and which message it is allowed to touch ─────────────
+// ── the description modal ───────────────────────────────────────────────────
 
-function fakeModal(customId: string) {
+function fakeModal(customId: string, subject = "", ctx = silentContext()) {
   const calls: string[] = [];
+  const edits: unknown[] = [];
   const guild = {
-    id: GUILD_ID,
-    name: "Test",
-    roles: { everyone: { id: "everyone" } },
-    members: { me: { id: "bot" } },
-    client: { user: { id: "bot" } },
-    // Creation failing is fine here: the assertion is about how the interaction was
-    // answered, not about the ticket itself.
+    ...(stubGuild() as unknown as Record<string, unknown>),
     channels: {
       create: async () => {
         throw new Error("no channels in a test");
@@ -320,37 +322,34 @@ function fakeModal(customId: string) {
     user: USER,
     replied: false,
     deferred: false,
-    fields: { fields: new Map() },
+    fields: { fields: new Map([["subject", { value: subject }]]), has: (k: string) => k === "subject", getTextInputValue: () => subject },
     isButton: () => false,
     isModalSubmit: () => true,
     isFromMessage: () => true,
     deferReply: async () => void calls.push("deferReply"),
     deferUpdate: async () => void calls.push("deferUpdate"),
-    editReply: async () => void calls.push("editReply"),
+    editReply: async (p: unknown) => {
+      calls.push("editReply");
+      edits.push(p);
+    },
   };
-  return { interaction, calls };
+  return { interaction, calls, edits, ctx };
 }
 
-const route = async (customId: string) => {
-  const { interaction, calls } = fakeModal(customId);
-  const router = new ComponentRouter(ticketsModule.components ?? [], silentContext());
+const routeModal = async (customId: string, subject = "", ctx = silentContext()) => {
+  const { interaction, calls, edits } = fakeModal(customId, subject, ctx);
+  const router = new ComponentRouter(ticketsModule.components ?? [], ctx);
   await router.handle(interaction as unknown as ModalSubmitInteraction);
-  return calls;
+  return { calls, edits };
 };
 
 // A modal opened from ANY message component arrives with that component's message
 // attached, so the panel button's modal carries the PUBLIC panel message. Answering it
 // with an update would rewrite the panel itself and leave the server with no button.
-test("the panel's subject modal replies, and never edits the panel message", async () => {
-  const calls = await route("ticket_modal");
+test("the description modal replies ephemerally, never editing the panel message", async () => {
+  const { calls } = await routeModal("ticket_modal");
   expect(calls).toContain("deferReply");
   expect(calls).not.toContain("deferUpdate");
-});
-
-test("the modal off a passed check updates its own ephemeral question message", async () => {
-  const calls = await route("ticket_modal:check");
-  expect(calls).toContain("deferUpdate");
-  expect(calls).not.toContain("deferReply");
 });
 
 // ── end to end, through the real button handler ─────────────────────────────
@@ -402,7 +401,7 @@ function clicker(ctx: AppContext, guild: Guild, seen: any) {
 const tokenOf = (reply: unknown) =>
   JSON.stringify(reply).match(/ticket_check:([0-9a-f]+):/)![1]!;
 
-test("answering everything right ends at the subject modal, with the pass recorded", async () => {
+test("answering everything right passes straight on to opening the ticket, with the pass recorded", async () => {
   const ctx = journeyContext(2);
   const logged: unknown[] = [];
   const guild = journeyGuild(logged);
@@ -419,14 +418,17 @@ test("answering everything right ends at the subject modal, with the pass record
     await click(`ticket_check:${token}:${live.current}:${right}`);
   }
 
-  // The last right answer is answered WITH the modal, so the panel's subject prompt is
-  // the reward rather than a dead end.
-  expect(seen.modals).toEqual(["ticket_modal:check"]);
+  // The description is already collected before the check, so passing opens the ticket
+  // directly (through open(), which fails here because the fake guild has no channels).
+  expect(seen.modals).toEqual([]);
+  expect(JSON.stringify(seen.updates)).toContain("Check passed");
   expect(getSession(token)?.finished).toBe(true);
   expect(sessionFor(GUILD_ID, USER.id)).toBeUndefined(); // nothing open any more
   expect(getCheckResult(ctx.db, GUILD_ID, USER.id)?.passedAt).toBeGreaterThan(0);
-  expect(takePassNote(GUILD_ID, USER.id)).toMatchObject({ correct: 2, total: 2 });
   expect(logged.length).toBe(0); // passing is not mod-log noise
+  const family = getFamilyStats(ctx.db, GUILD_ID);
+  expect(family).toHaveLength(2);
+  expect(family.every((r) => r.correct === 1 && r.total === 1)).toBe(true);
 });
 
 test("getting one wrong ends the run, starts the cooldown and tells staff", async () => {
@@ -461,6 +463,36 @@ test("getting one wrong ends the run, starts the cooldown and tells staff", asyn
     "Failures in a row",
     "Can retry",
     "Answers",
+  ]);
+});
+
+test("a failed check explains each missed answer and shows the docs already tried", async () => {
+  const ctx = journeyContext(1);
+  const guild = journeyGuild([]);
+  const seen = { updates: [] as unknown[], modals: [] as string[] };
+  const click = clicker(ctx, guild, seen);
+  const docUrl = "https://medius.k4tech.net/guide/help#logitech";
+  const gate = await gateTicket(ctx, guild, USER, {
+    kind: "command",
+    subject: "my thing is broken",
+    context: { docs: [{ title: "Logitech 125 Hz", url: docUrl }], area: "device" },
+  });
+  if (gate.kind !== "stop") throw new Error("expected a challenge");
+  const token = tokenOf(gate.reply);
+  const live = getSession(token)!;
+  const wrong = (live.questions[0]!.answerIndex + 1) % 4;
+  await click(`ticket_check:${token}:0:${wrong}`);
+
+  // biome-ignore lint: untyped Discord API JSON
+  const payload = seen.updates.at(-1) as { embeds: { data: { description?: string; fields?: { name: string; value: string }[] } }[] };
+  const data = payload.embeds[0]!.data;
+  expect(data.description).toContain("Docs shown before this check");
+  expect(data.description).toContain(docUrl);
+  const missed = data.fields?.find((f) => f.name === "What the answers were")?.value ?? "";
+  expect(missed).toContain(live.questions[0]!.choices[live.questions[0]!.answerIndex]!);
+  expect(missed).toContain(live.questions[0]!.explain);
+  expect(getFamilyStats(ctx.db, GUILD_ID)).toEqual([
+    { generatorId: live.questions[0]!.generatorId, correct: 0, total: 1 },
   ]);
 });
 
@@ -729,7 +761,8 @@ test("double-clicking the last answer does not bury the result", async () => {
   await answerOn(ctx, guild, token, 0, right, seen);
   await answerOn(ctx, guild, token, 0, right, seen);
   expect(getCheckResult(ctx.db, GUILD_ID, USER.id)?.passedAt).toBeGreaterThan(0);
-  expect(seen.modals.length).toBe(1);
+  expect(seen.updates.filter((u) => u === "Check passed").length).toBe(1);
+  expect(seen.modals.length).toBe(0);
   expect(seen.updates).not.toContain("This check has expired");
 });
 
@@ -810,9 +843,10 @@ test("a click on a superseded copy of the question repaints it", async () => {
 
 const OTHER: User = { id: "u2", username: "other" } as unknown as User;
 
-// Every gate test drives gateTicket directly, so both call sites could be deleted with
-// the suite green and the check would simply stop running.
-test("the panel button puts a plain member through the gate, not straight to the modal", async () => {
+// The panel button now collects the description first; the gate runs after the docs
+// search (or straight away when the support assistant is off). Both call sites are kept
+// wired: the button opens the modal, and the modal reaches the check.
+test("the panel button asks for the description first, even with the check on", async () => {
   const ctx = gatedContext();
   const guild = stubGuild();
   const seen = { replies: [] as string[], modals: [] as string[] };
@@ -831,19 +865,16 @@ test("the panel button puts a plain member through the gate, not straight to the
   };
   const router = new ComponentRouter(ticketsModule.components ?? [], ctx);
   await router.handle(button as unknown as ButtonInteraction);
-  expect(seen.modals).toEqual([]); // no ticket without answering
-  expect(seen.replies.join()).toContain("Question 1 of 3");
+  expect(seen.modals).toEqual(["subject"]);
+  expect(seen.replies).toEqual([]);
+});
 
-  // And with the check off, the same click goes straight to the subject modal.
-  const ctx2 = silentContext();
-  const seen2 = { replies: [] as string[], modals: [] as string[] };
-  const router2 = new ComponentRouter(ticketsModule.components ?? [], ctx2);
-  await router2.handle({
-    ...button,
-    reply: async (p: unknown) => void seen2.replies.push(JSON.stringify(p)),
-    showModal: async () => void seen2.modals.push("subject"),
-  } as unknown as ButtonInteraction);
-  expect(seen2.modals).toEqual(["subject"]);
+test("submitting the description starts the check when the support assistant is off", async () => {
+  const ctx = gatedContext();
+  const { calls, edits } = await routeModal("ticket_modal", "my box will not flash at all when I hold the button", ctx);
+  expect(calls).toContain("deferReply");
+  expect(calls).toContain("editReply");
+  expect(JSON.stringify(edits)).toContain("Question 1 of 3");
 });
 
 // The command's staff check was walked only by staff, so deleting it shipped green:
@@ -896,4 +927,41 @@ test("one member's check is not handed to, or wiped by, another", async () => {
   expect(sessionFor(GUILD_ID, USER.id)).toBeUndefined();
   expect(sessionFor(GUILD_ID, OTHER.id)?.token).toBe(theirsToken);
   clearCheckSession(GUILD_ID, OTHER.id);
+});
+
+test("/ticket stats shows per-family results to staff", async () => {
+  const ctx = gatedContext();
+  const guild = stubGuild();
+  recordFamilyResults(ctx.db, GUILD_ID, [{ generatorId: "seq", answerIndex: 0 }], [1]);
+  recordFamilyResults(ctx.db, GUILD_ID, [{ generatorId: "seq", answerIndex: 0 }], [1]);
+  recordFamilyResults(ctx.db, GUILD_ID, [{ generatorId: "seq", answerIndex: 0 }], [1]);
+  const replies: unknown[] = [];
+  const command = ticketsModule.commands![0]!;
+  await command.execute(
+    {
+      guild,
+      guildId: GUILD_ID,
+      user: { id: "staff", username: "staff" },
+      options: { getSubcommand: () => "stats" },
+      memberPermissions: { has: () => true },
+      reply: async (opts: unknown) => void replies.push(opts),
+    } as unknown as ChatInputCommandInteraction,
+    ctx,
+  );
+  expect(JSON.stringify(replies)).toContain("seq");
+  expect(JSON.stringify(replies)).toContain("0/3 (0%)");
+
+  const denied: unknown[] = [];
+  await command.execute(
+    {
+      guild,
+      guildId: GUILD_ID,
+      user: { id: "nobody", username: "nobody" },
+      options: { getSubcommand: () => "stats" },
+      memberPermissions: { has: () => false },
+      reply: async (opts: unknown) => void denied.push(opts),
+    } as unknown as ChatInputCommandInteraction,
+    ctx,
+  );
+  expect(JSON.stringify(denied)).toContain("Only staff");
 });

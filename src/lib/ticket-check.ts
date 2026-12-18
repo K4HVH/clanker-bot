@@ -41,11 +41,16 @@ export interface CheckQuestion {
   // Index into `choices`. Shuffled per question: a fixed slot would make "always click
   // the first button" a winning strategy.
   answerIndex: number;
+  // One line shown when a member misses this question, so a failure explains itself.
+  explain: string;
 }
 
 export interface Generator {
   id: string;
   category: CheckCategory;
+  // Slow families that need extra reading or arithmetic. A quiz carries at most one, so a
+  // short check can't be made of three of them.
+  difficulty?: "hard";
   generate(rng: Rng): CheckQuestion;
 }
 
@@ -77,6 +82,7 @@ function assemble(
   prompt: string,
   correct: string,
   wrong: string[],
+  explain: string,
 ): CheckQuestion {
   const distinct = [...new Set(wrong)].filter((w) => w !== correct).slice(0, 3);
   if (distinct.length < 3) {
@@ -89,6 +95,7 @@ function assemble(
     prompt,
     choices,
     answerIndex: choices.indexOf(correct),
+    explain,
   };
 }
 
@@ -107,6 +114,7 @@ function assembleNumeric(
   prompt: string,
   correct: number,
   wrong: number[],
+  explain: string,
 ): CheckQuestion {
   const offered = [...new Set(wrong)].filter((w) => w !== correct);
   const below = shuffle(
@@ -129,7 +137,7 @@ function assembleNumeric(
   };
 
   const chosen = [...take(below, rank, -1), ...take(above, 3 - rank, 1)];
-  return assemble(rng, gen, prompt, String(correct), chosen.map(String));
+  return assemble(rng, gen, prompt, String(correct), chosen.map(String), explain);
 }
 
 // ── seq: continue the sequence ──────────────────────────────────────────────
@@ -140,11 +148,13 @@ function assembleNumeric(
 const seq: Generator = {
   id: "seq",
   category: "reasoning",
+  difficulty: "hard",
   generate(rng) {
     const mode = pick(rng, ["arithmetic", "geometric", "second-difference", "alternating"] as const);
     let terms: number[];
     let next: number;
     let wrong: number[];
+    let explain: string;
 
     if (mode === "arithmetic") {
       const step = pick(rng, [-12, -9, -7, -6, -4, -3, 3, 4, 6, 7, 9, 12]);
@@ -152,6 +162,7 @@ const seq: Generator = {
       terms = Array.from({ length: 5 }, (_, i) => start + i * step);
       next = start + 5 * step;
       wrong = [next + step, next - step, next + 1, terms[4]! + 2 * step];
+      explain = `Each term changes by ${step}.`;
     } else if (mode === "geometric") {
       const ratio = pick(rng, [2, 3]);
       const start = randInt(rng, 2, ratio === 2 ? 7 : 4);
@@ -160,6 +171,7 @@ const seq: Generator = {
       const last = terms[3]!;
       // The classic wrong turn is reading a geometric run as an arithmetic one.
       wrong = [last + (last - terms[2]!), next * ratio, last * (ratio + 1), next - last];
+      explain = `Each term is multiplied by ${ratio}.`;
     } else if (mode === "second-difference") {
       const start = randInt(rng, 1, 9);
       const first = randInt(rng, 2, 6);
@@ -170,6 +182,7 @@ const seq: Generator = {
       next = terms[4]! + lastDiff + grow;
       // Forgetting that the gap itself grows is the mistake this mode is built around.
       wrong = [terms[4]! + lastDiff, next + grow, terms[4]! + first, next - grow];
+      explain = `The gap grows by ${grow} each step, so the next gap is ${lastDiff + grow}.`;
     } else {
       const stepA = randInt(rng, 2, 6);
       let stepB = randInt(rng, 7, 12);
@@ -182,10 +195,11 @@ const seq: Generator = {
       terms = [startA, startB, startA + stepA, startB + stepB, startA + 2 * stepA, startB + 2 * stepB];
       next = startA + 3 * stepA;
       wrong = [startB + 3 * stepB, next + stepB, terms[5]! + stepA, next - stepA];
+      explain = `Two runs alternate: one adds ${stepA}, the other adds ${stepB}; the next term continues the run that adds ${stepA}.`;
     }
 
     const prompt = `What comes next in this sequence?\n\n\`${terms.join(", ")}, ?\``;
-    return assembleNumeric(rng, seq, prompt, next, wrong);
+    return assembleNumeric(rng, seq, prompt, next, wrong, explain);
   },
 };
 
@@ -222,7 +236,14 @@ const inverseRate: Generator = {
     const prompt =
       `It takes ${workers} identical ${job.actor} ${minutes} minutes to ${job.task}. ` +
       `Working at the same rate, how long would ${then} of them take? Answer in minutes.`;
-    return assembleNumeric(rng, inverseRate, prompt, answer, wrong);
+    return assembleNumeric(
+      rng,
+      inverseRate,
+      prompt,
+      answer,
+      wrong,
+      `The job takes ${workers} x ${minutes} = ${workers * minutes} minutes of work, so ${then} workers take ${workers * minutes} / ${then} = ${answer} minutes.`,
+    );
   },
 };
 
@@ -234,18 +255,21 @@ const OVERLAP_PAIRS = [
     where: "a club night",
     a: "brought an umbrella",
     b: "brought a coat",
+    both: "brought both an umbrella and a coat",
     all: "Everyone brought at least one of the two.",
   },
   {
     where: "a reunion",
     a: "had lived abroad",
     b: "had learned to drive",
+    both: "had both lived abroad and learned to drive",
     all: "Everyone had done at least one of the two.",
   },
   {
     where: "a village fair",
     a: "own a dog",
     b: "own a cat",
+    both: "own both a dog and a cat",
     all: "Everyone owns at least one of the two.",
   },
 ] as const;
@@ -253,6 +277,7 @@ const OVERLAP_PAIRS = [
 const setOverlap: Generator = {
   id: "set-overlap",
   category: "reasoning",
+  difficulty: "hard",
   generate(rng) {
     const pair = pick(rng, OVERLAP_PAIRS);
     const both = randInt(rng, 2, 8);
@@ -266,8 +291,15 @@ const setOverlap: Generator = {
     const wrong = [a + b, total - a, total - b, Math.abs(a - b)];
     const prompt =
       `Of ${total} people at ${pair.where}, ${a} ${pair.a} and ${b} ${pair.b}. ` +
-      `${pair.all} How many are in both groups?`;
-    return assembleNumeric(rng, setOverlap, prompt, both, wrong);
+      `${pair.all} How many ${pair.both}?`;
+    return assembleNumeric(
+      rng,
+      setOverlap,
+      prompt,
+      both,
+      wrong,
+      `${a} + ${b} counts the ${both} who ${pair.both} twice, so ${a} + ${b} - ${total} = ${both}.`,
+    );
   },
 };
 
@@ -317,9 +349,17 @@ const syllogism: Generator = {
       denying: { premise: notSub, correct: openSup, wrong: [isSup, notSup, converse] },
     } as const;
     const { premise, correct, wrong } = cases[form];
+    const explain =
+      form === "tollens"
+        ? `Every ${sub} is a ${sup}, so something that is not a ${sup} cannot be a ${sub}.`
+        : form === "ponens"
+          ? `Every ${sub} is a ${sup}, so something that is a ${sub} is also a ${sup}.`
+          : form === "affirming"
+            ? `Knowing someone is a ${sup} does not say whether they are a ${sub}; "every ${sub} is a ${sup}" does not work backwards.`
+            : `Knowing someone is not a ${sub} does not say whether they are a ${sup}; other things can be a ${sup} too.`;
 
     const prompt = `Every ${sub} is a ${sup}.\n${premise}\n\nWhich of these follows?`;
-    return assemble(rng, syllogism, prompt, correct, [...wrong]);
+    return assemble(rng, syllogism, prompt, correct, [...wrong], explain);
   },
 };
 
@@ -363,7 +403,14 @@ const ordering: Generator = {
     const correct = asked === "most" ? names[0]! : asked === "least" ? names[3]! : names[1]!;
 
     const prompt = `${statements.join("\n")}\n\n${question}`;
-    return assemble(rng, ordering, prompt, correct, names.filter((n) => n !== correct));
+    return assemble(
+      rng,
+      ordering,
+      prompt,
+      correct,
+      names.filter((n) => n !== correct),
+      `Put the comparisons in order: ${names[0]} > ${names[1]} > ${names[2]} > ${names[3]}.`,
+    );
   },
 };
 
@@ -409,7 +456,14 @@ const wordIndex: Generator = {
     const prompt =
       `In the sentence below, what is letter ${letterNo} of word ${wordNo}?` +
       ` Count from the left, starting at one.\n\n\`${sentence}\``;
-    return assemble(rng, wordIndex, prompt, correct, wrong);
+    return assemble(
+      rng,
+      wordIndex,
+      prompt,
+      correct,
+      wrong,
+      `Word ${wordNo} is "${chosen.w}", and letter ${letterNo} from the left is "${correct}".`,
+    );
   },
 };
 
@@ -455,6 +509,7 @@ const tableLookup: Generator = {
       prompt,
       winner.name,
       rows.filter((r) => r.name !== winner.name).map((r) => r.name),
+      `Storage per pound: ${rows.map((r) => `${r.name} ${r.storage}/${r.price}=${r.storage / r.price}`).join(", ")}. ${winner.name} is highest.`,
     );
   },
 };
@@ -489,7 +544,14 @@ const multiStep: Generator = {
     const prompt =
       `A shelf holds ${start} ${item}. After ${sold} are sold, a delivery of ${delivered} arrives. ` +
       `Half of the ${item} now on the shelf are sold. How many are left on it?`;
-    return assembleNumeric(rng, multiStep, prompt, left, wrong);
+    return assembleNumeric(
+      rng,
+      multiStep,
+      prompt,
+      left,
+      wrong,
+      `${start} - ${sold} + ${delivered} = ${start - sold + delivered}, then half of that is ${left}.`,
+    );
   },
 };
 
@@ -531,30 +593,34 @@ const agreement: Generator = {
     const wrongVerb = plural ? set.singular : set.plural;
 
     const sentence = (verb: string) => `${noun} ${verb} ${tail}`;
-    return assemble(rng, agreement, "Which sentence is written correctly?", sentence(right), [
-      sentence(wrongVerb),
-      ...set.others.map(sentence),
-    ]);
+    return assemble(
+      rng,
+      agreement,
+      "Which sentence is written correctly?",
+      sentence(right),
+      [sentence(wrongVerb), ...set.others.map(sentence)],
+      `"${noun}" is ${plural ? "plural" : "singular"}, so it takes "${right}".`,
+    );
   },
 };
 
 // Word choice: the confusions that make a ticket unreadable, each with a set of
 // look-alikes rather than random words, so the wrong options are the ones people reach for.
 const WORD_FRAMES = [
-  { text: "Check ___ spelling before you post it.", correct: "your", wrong: ["you're", "yours", "your's"] },
-  { text: "___ going to need more detail than that.", correct: "You're", wrong: ["Your", "Yours", "Youre"] },
-  { text: "The shop lost ___ licence last year.", correct: "its", wrong: ["it's", "its'", "their"] },
-  { text: "___ been like this since Tuesday.", correct: "It's", wrong: ["Its", "Its'", "It"] },
-  { text: "Put the key back where ___ was.", correct: "it", wrong: ["its", "it's", "they"] },
-  { text: "The forms are over ___ on the desk.", correct: "there", wrong: ["their", "they're", "theirs"] },
-  { text: "___ all saying exactly the same thing.", correct: "They're", wrong: ["Their", "There", "Theirs"] },
-  { text: "This one costs more ___ the old one.", correct: "than", wrong: ["then", "that", "as"] },
-  { text: "Read it first, ___ decide what to do.", correct: "then", wrong: ["than", "when", "so"] },
-  { text: "The weather will ___ the results.", correct: "affect", wrong: ["effect", "affects", "affected"] },
-  { text: "I have ___ that three times already.", correct: "tried", wrong: ["try", "trying", "tryed"] },
-  { text: "The handle has ___ loose again.", correct: "come", wrong: ["came", "coming", "comed"] },
-  { text: "Nothing has ___ since last week.", correct: "changed", wrong: ["change", "changing", "changen"] },
-  { text: "I should have ___ the notice first.", correct: "read", wrong: ["readed", "reading", "reads"] },
+  { text: "Check ___ spelling before you post it.", correct: "your", why: "'Your' shows possession; 'you're' means 'you are'.", wrong: ["you're", "yours", "your's"] },
+  { text: "___ going to need more detail than that.", correct: "You're", why: "'You're' means 'you are'; 'your' shows possession.", wrong: ["Your", "Yours", "Youre"] },
+  { text: "The shop lost ___ licence last year.", correct: "its", why: "'Its' shows possession; 'it's' means 'it is'.", wrong: ["it's", "its'", "their"] },
+  { text: "___ been like this since Tuesday.", correct: "It's", why: "'It's' means 'it has' or 'it is'; 'its' shows possession.", wrong: ["Its", "Its'", "It"] },
+  { text: "Put the key back where ___ was.", correct: "it", why: "'It' is the subject form; 'its' shows possession and 'it's' means 'it is'.", wrong: ["its", "it's", "they"] },
+  { text: "The forms are over ___ on the desk.", correct: "there", why: "'There' names a place; 'their' shows possession and 'they're' means 'they are'.", wrong: ["their", "they're", "theirs"] },
+  { text: "___ all saying exactly the same thing.", correct: "They're", why: "'They're' means 'they are'; 'their' shows possession and 'there' names a place.", wrong: ["Their", "There", "Theirs"] },
+  { text: "This one costs more ___ the old one.", correct: "than", why: "'Than' compares; 'then' names a time or next step.", wrong: ["then", "that", "as"] },
+  { text: "Read it first, ___ decide what to do.", correct: "then", why: "'Then' means next or at that time; 'than' compares.", wrong: ["than", "when", "so"] },
+  { text: "The weather will ___ the results.", correct: "affect", why: "'Affect' is the verb (to influence); 'effect' is usually the noun.", wrong: ["effect", "affects", "affected"] },
+  { text: "I have ___ that three times already.", correct: "tried", why: "'Tried' is the past participle after 'have'.", wrong: ["try", "trying", "tryed"] },
+  { text: "The handle has ___ loose again.", correct: "come", why: "'Come' is the past participle after 'has'.", wrong: ["came", "coming", "comed"] },
+  { text: "Nothing has ___ since last week.", correct: "changed", why: "'Changed' is the past participle after 'has'.", wrong: ["change", "changing", "changen"] },
+  { text: "I should have ___ the notice first.", correct: "read", why: "'Read' is the past participle after 'have'.", wrong: ["readed", "reading", "reads"] },
 ] as const;
 
 const wordChoice: Generator = {
@@ -563,7 +629,7 @@ const wordChoice: Generator = {
   generate(rng) {
     const frame = pick(rng, WORD_FRAMES);
     const prompt = `Which word completes this sentence?\n\n\`${frame.text}\``;
-    return assemble(rng, wordChoice, prompt, frame.correct, [...frame.wrong]);
+    return assemble(rng, wordChoice, prompt, frame.correct, [...frame.wrong], frame.why);
   },
 };
 
@@ -630,7 +696,14 @@ const meaning: Generator = {
     const thing = frame.slots.length ? pick(rng, frame.slots) : "";
     const fill = (text: string) => text.replace(/\{thing\}/g, thing);
     const prompt = `What does this tell you to do?\n\n\`${fill(frame.rule)}\``;
-    return assemble(rng, meaning, prompt, fill(frame.correct), frame.wrong.map(fill));
+    return assemble(
+      rng,
+      meaning,
+      prompt,
+      fill(frame.correct),
+      frame.wrong.map(fill),
+      `The rule says: "${fill(frame.correct)}" The other options add or reverse a condition.`,
+    );
   },
 };
 
@@ -661,9 +734,14 @@ const spelling: Generator = {
   category: "english",
   generate(rng) {
     const word = pick(rng, SPELLING_WORDS);
-    return assemble(rng, spelling, "Which of these is spelled correctly?", word.correct, [
-      ...word.wrong,
-    ]);
+    return assemble(
+      rng,
+      spelling,
+      "Which of these is spelled correctly?",
+      word.correct,
+      [...word.wrong],
+      `The correct spelling is "${word.correct}".`,
+    );
   },
 };
 
@@ -712,6 +790,7 @@ export function buildQuiz(count: number, categories: CheckCategory[], rng: Rng):
   const order = live.length > 0 ? live : [...CHECK_CATEGORIES];
 
   const out: CheckQuestion[] = [];
+  let hardUsed = false;
   for (let i = 0; i < count; i++) {
     const category = order[i % order.length]!;
     let bag = bags.get(category);
@@ -719,7 +798,16 @@ export function buildQuiz(count: number, categories: CheckCategory[], rng: Rng):
       bag = shuffle(rng, GENERATORS.filter((g) => g.category === category));
       bags.set(category, bag);
     }
-    out.push(bag.pop()!.generate(rng));
+    // At most one slow family per quiz; prefer a normal question from this category's bag
+    // and only take a hard one when none is left.
+    const allowed = (g: Generator) => !(g.difficulty === "hard" && hardUsed);
+    let at = bag.findLastIndex(allowed);
+    if (at < 0) {
+      at = bag.length - 1;
+    }
+    const [gen] = bag.splice(at, 1);
+    if (gen!.difficulty === "hard") hardUsed = true;
+    out.push(gen!.generate(rng));
   }
   return out;
 }

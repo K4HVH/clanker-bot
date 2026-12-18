@@ -76,6 +76,11 @@ export const CONFIG_KEYS = {
   ticketCheckExemptStaff: "ticket_check_exempt_staff",
   ticketCheckFailText: "ticket_check_fail_text",
   ticketCheckLogFailures: "ticket_check_log_failures",
+  // Support assistant: docs lookup before a ticket, and the Jev decision server.
+  supportAssistEnabled: "support_assist_enabled",
+  supportSearchUrl: "support_search_url",
+  supportJevUrl: "support_jev_url",
+  supportAnswerCount: "support_answer_count",
   logMessageEvents: "log_message_events",
   logMemberEvents: "log_member_events",
   logModActions: "log_mod_actions",
@@ -167,6 +172,7 @@ export const CATEGORIES: Category[] = [
   { id: "tickets", label: "Tickets", accentColor: 0x3498db },
   { id: "ticket-check", label: "Ticket Check", accentColor: 0x2980b9 },
   { id: "ticket-check-results", label: "Ticket Check Results", accentColor: 0x2980b9 },
+  { id: "support", label: "Support Assistant", accentColor: 0x0080ff },
   { id: "memes", label: "Memes", accentColor: 0xe67e22 },
   { id: "honeypot", label: "Honeypot", accentColor: 0xf1c40f },
   { id: "privacy", label: "Privacy", accentColor: 0x95a5a6 },
@@ -258,6 +264,12 @@ export const REGISTRY: Setting[] = [
   { key: K.ticketCheckExemptStaff, category: "ticket-check", type: "bool", default: true, label: "Exempt staff", description: "Let Manage Server holders and the ticket staff role skip the check. A ticket staff opens for someone else with /ticket open for: is never gated either way." },
   { key: K.ticketCheckFailText, category: "ticket-check-results", type: "text", default: "Ask in the public help channels instead: more people see a question there, and an answer usually comes back sooner.", label: "Failure text", description: "Shown when someone doesn't pass, under the score. Point them at whichever channel you want them asking in; the bot supplies the verdict and the retry time around it." },
   { key: K.ticketCheckLogFailures, category: "ticket-check-results", type: "bool", default: true, label: "Log failures to the mod log", description: "Post who failed, what they answered, and when their cooldown lifts. Turn off if it gets noisy: the check keeps working either way." },
+  // Support assistant: answer from the docs site before a ticket, guided by the Jev
+  // decision server when one is configured. Off by default.
+  { key: K.supportAssistEnabled, category: "support", type: "bool", default: false, label: "Show docs before opening a ticket", description: "After someone describes their problem, search the docs site and show matching answers before the intelligence check and an optional /ask command. Off by default." },
+  { key: K.supportSearchUrl, category: "support", type: "text", default: "https://medius.k4tech.net/api/support/search", label: "Docs search URL", description: "The medius-docs support search endpoint (POST JSON {query, limit}). The ticket helper and /ask use it." },
+  { key: K.supportJevUrl, category: "support", type: "text", default: "", label: "Jev decision server URL", description: "Base URL of the jevos decision server (for example http://127.0.0.1:8017 or the private tunnel). It classifies the area and whether docs answer or a person is needed. Blank skips Jev.", placeholder: "http://127.0.0.1:8017" },
+  { key: K.supportAnswerCount, category: "support", type: "int", min: 1, max: 5, default: 3, label: "Docs to show", description: "How many matching docs or Help answers the support message shows before the ticket check." },
   // Memes: @-mention moderation ("@bot ban @user"). Runs the real mod pipeline for people who
   // hold the permission; snarks at those who don't. All replies pull a random line from the lists
   // (blank = built-in defaults). Placeholders: {mod}, {target}, {action}.

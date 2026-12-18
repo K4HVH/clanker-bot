@@ -12,7 +12,7 @@ import {
 } from "discord.js";
 import type { AppContext } from "../../core/context";
 import type { ComponentHandler } from "../../core/module";
-import { getCheckResult, recordCheckFail, recordCheckPass } from "../../db/ticket-check";
+import { getCheckResult, recordCheckFail, recordCheckPass, recordFamilyResults } from "../../db/ticket-check";
 import { CONFIG_KEYS, parseRoleIds } from "../../lib/config";
 import { userValue } from "../../lib/modlog";
 import {
@@ -25,7 +25,7 @@ import {
   parseCategories,
   type Rng,
 } from "../../lib/ticket-check";
-import { isTicketStaff, minSubjectWords, sendToModLog, subjectModal } from "./shared";
+import { isTicketStaff, sendToModLog, type TicketContext } from "./shared";
 
 const K = CONFIG_KEYS;
 
@@ -51,9 +51,9 @@ export function readPolicy(ctx: AppContext, guildId: string): CheckPolicy {
 
 // ── Sessions ────────────────────────────────────────────────────────────────
 
-// What to do once the member passes. The panel button has to end in the subject modal
-// (it never collected one), while /ticket open already has the subject in hand.
-export type Continuation = { kind: "panel" } | { kind: "command"; subject: string };
+// What to do once the member passes: the description is already in hand, with the docs
+// shown before the check and the Jev area when known.
+export type Continuation = { kind: "command"; subject: string; context?: TicketContext };
 
 export interface Session {
   token: string;
@@ -170,7 +170,10 @@ export function sweepSessions(ctx: AppContext, now: number): void {
     // should be recorded as failing a quiz that no longer exists, or find a cooldown
     // waiting for them if it is ever switched back on.
     const live = ctx.config.getEffective<boolean>(session.guildId, K.ticketCheckEnabled);
-    if (live) recordCheckFail(ctx.db, session.guildId, session.userId, now);
+    if (live) {
+      recordCheckFail(ctx.db, session.guildId, session.userId, now);
+      recordFamilyResults(ctx.db, session.guildId, session.questions, session.answers);
+    }
   }
   // A member who passed and then walked away from the subject modal leaves a note
   // behind that nothing else would ever collect.
@@ -281,13 +284,43 @@ function questionBody(session: Session, policy: CheckPolicy, resumed = false) {
   return { embeds: [embed], components: [row] };
 }
 
-function failBody(ctx: AppContext, guildId: string, scoreLine: string, until: number) {
+function missedAnswers(session: Session): string {
+  const lines = session.questions
+    .map((q, i) => {
+      if (session.answers[i] === q.answerIndex) return null;
+      return `${i + 1}. **${q.choices[q.answerIndex]}** - ${q.explain}`;
+    })
+    .filter((line): line is string => line !== null);
+  return lines.length ? clamp(lines.join("\n"), 1024) : "";
+}
+
+function docsLine(docs: TicketContext["docs"] | undefined): string {
+  if (!docs?.length) return "";
+  const links = docs
+    .slice(0, 5)
+    .map((d) => `[${d.title.replace(/[[\]]/g, "\\$&").slice(0, 80)}](${d.url})`)
+    .join(" · ");
+  return `\n\nDocs shown before this check: ${links}`;
+}
+
+function failBody(
+  ctx: AppContext,
+  guildId: string,
+  scoreLine: string,
+  until: number,
+  session: Session,
+) {
+  const missed = missedAnswers(session);
   const embed = new EmbedBuilder()
     .setColor(0xe74c3c)
     .setTitle("Ticket not opened")
     .setDescription(
-      clamp(`${scoreLine}\n\n${failText(ctx, guildId)}\n\n${retryLine(until)}`, DESCRIPTION_MAX),
+      clamp(
+        `${scoreLine}${docsLine(session.continuation.context?.docs)}\n\n${failText(ctx, guildId)}\n\n${retryLine(until)}`,
+        DESCRIPTION_MAX,
+      ),
     );
+  if (missed) embed.addFields({ name: "What the answers were", value: missed });
   return { embeds: [embed], components: [] };
 }
 
@@ -337,10 +370,9 @@ async function logFailure(
 
 export type TicketGate = { kind: "allow" } | { kind: "stop"; reply: InteractionReplyOptions };
 
-// The single entry point both ways into a ticket go through. Either the member may
-// proceed, or the caller has an ephemeral reply to send: the first question, or a
-// cooldown notice. Evaluated BEFORE any defer, so the panel button can still answer
-// with a modal when the gate is open.
+// The single entry point into a ticket after the description and docs screen. Either the
+// member may proceed, or the caller has an ephemeral reply to send: the first question or a
+// cooldown notice. Callers that already deferred edit their reply.
 export async function gateTicket(
   ctx: AppContext,
   guild: Guild,
@@ -360,6 +392,7 @@ export async function gateTicket(
   if (stale && now >= stale.deadline) {
     dropSession(stale.token);
     recordCheckFail(ctx.db, guild.id, user.id, now);
+    recordFamilyResults(ctx.db, guild.id, stale.questions, stale.answers);
   }
 
   const member = await guild.members.fetch(user.id).catch(() => null);
@@ -423,6 +456,7 @@ export type OpenTicket = (
   opener: User,
   subject: string,
   via: User | null,
+  context?: TicketContext,
 ) => Promise<{ ok: true; channelId: string } | { ok: false; message: string }>;
 
 export function checkComponents(open: OpenTicket): ComponentHandler[] {
@@ -502,13 +536,14 @@ export function checkComponents(open: OpenTicket): ComponentHandler[] {
           return;
         }
         recordCheckFail(ctx.db, guild.id, button.user.id, now);
+        recordFamilyResults(ctx.db, guild.id, session.questions, session.answers);
         // Read back rather than assumed: the wait doubles with each failure in a row and
         // the notice has to match what the gate will actually enforce.
         const fails = getCheckResult(ctx.db, guild.id, button.user.id)?.fails ?? 1;
         const until = now + cooldownMs(policy.cooldownMinutes, fails);
         const lead = outcome.reason === "expired" ? "Time ran out. " : "";
         const score = `${lead}You got **${outcome.correct} of ${session.questions.length}**, which isn't enough to open a ticket.`;
-        await button.update(failBody(ctx, guild.id, score, until));
+        await button.update(failBody(ctx, guild.id, score, until, session));
         await logFailure(ctx, guild, button.user, session, outcome, until);
         return;
       }
@@ -516,20 +551,13 @@ export function checkComponents(open: OpenTicket): ComponentHandler[] {
       // Passed. Recorded before the ticket exists, so a Discord failure while creating
       // the channel cannot cost them the pass they just earned.
       recordCheckPass(ctx.db, guild.id, button.user.id, now);
+      recordFamilyResults(ctx.db, guild.id, session.questions, session.answers);
       passNotes.set(`${guild.id}:${button.user.id}`, {
         correct: outcome.correct,
         total: session.questions.length,
         elapsedMs: outcome.elapsedMs,
         at: now,
       });
-
-      if (session.continuation.kind === "panel") {
-        // The panel button never collected a subject, so the reward for the last right
-        // answer is the modal. The question message stays put until the modal handler
-        // edits it (it can, having been opened from a component).
-        await button.showModal(subjectModal(true, minSubjectWords(ctx, guild.id)));
-        return;
-      }
 
       await button.update({
         embeds: [
@@ -540,7 +568,14 @@ export function checkComponents(open: OpenTicket): ComponentHandler[] {
         ],
         components: [],
       });
-      const result = await open(ctx, guild, button.user, session.continuation.subject, null);
+      const result = await open(
+        ctx,
+        guild,
+        button.user,
+        session.continuation.subject,
+        null,
+        session.continuation.context,
+      );
       await button.editReply({
         embeds: [
           new EmbedBuilder()
