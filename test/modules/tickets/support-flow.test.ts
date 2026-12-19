@@ -646,17 +646,31 @@ const emitMessage = async (ctx: AppContext, message: Message) => {
   await (mentionListener().handle as (ctx: AppContext, ...args: unknown[]) => Promise<void> | void)(ctx, message);
 };
 
-test("@mention in chat posts a public docs answer with buttons for the asker", async () => {
+test("@mention in chat posts a public docs answer with no buttons or footer", async () => {
   const { fetchImpl, calls } = stubFetch();
   const ctx = supportContext(fetchImpl);
   const fm = fakeMessage({ content: `<@${BOT_ID}> my logitech mouse runs at 125hz` });
   await emitMessage(ctx, fm.message);
   expect(calls[0]!.body).toMatchObject({ query: "my logitech mouse runs at 125hz", kinds: ["help", "docs", "releases", "devices"] });
   expect(fm.sent).toHaveLength(1);
-  const payload = fm.sent[0] as { embeds: unknown[]; components: unknown[]; allowedMentions: unknown };
+  const payload = fm.sent[0] as { embeds: unknown[]; components?: unknown; allowedMentions: unknown };
   expect(JSON.stringify(payload.embeds)).toContain("Press Force 1000 Hz.");
-  expect(JSON.stringify(payload.components)).toContain("support_continue:");
+  expect(JSON.stringify(payload.embeds)).not.toContain("Still need help");
+  expect(payload.components).toBeUndefined();
   expect(payload.allowedMentions).toEqual({ parse: [], users: [] });
+});
+
+test("public docs answers with no match or a failed search have no ticket-below wording or buttons", async () => {
+  for (const opts of [{ docs: [] }, { searchThrows: true }]) {
+    const { fetchImpl } = stubFetch(opts);
+    const ctx = supportContext(fetchImpl);
+    const fm = fakeMessage({ content: `<@${BOT_ID}> my logitech mouse runs at 125hz`, authorId: `u-${JSON.stringify(opts)}` });
+    await emitMessage(ctx, fm.message);
+    const payload = fm.sent[0] as { embeds: unknown[]; components?: unknown };
+    const text = JSON.stringify(payload.embeds);
+    expect(text).not.toContain("below");
+    expect(payload.components).toBeUndefined();
+  }
 });
 
 test("a helper replying to another user's message and mentioning the bot searches the referenced message and pings the asker once", async () => {
@@ -840,7 +854,7 @@ test("context menu Search docs shows an ephemeral answer, offers Post to channel
   expect(JSON.stringify(edits)).toContain("Open ticket for author");
 });
 
-test("Post to channel posts the answer publicly citing the asker, then the asker can continue", async () => {
+test("Post to channel posts the answer publicly citing the asker with no buttons", async () => {
   const { fetchImpl } = stubFetch();
   const ctx = supportContext(fetchImpl);
   const made = makeGuild();
@@ -862,9 +876,11 @@ test("Post to channel posts the answer publicly citing the asker, then the asker
   expect(b.wasDeferred()).toBe(true);
   expect(JSON.stringify(b.editReplies)).toContain("Posted");
   const publicMsg = made.channelMessages.find((m) => m.channel === "general")!;
+  const payload = publicMsg.payload as { components?: unknown; embeds?: unknown };
   expect(JSON.stringify(publicMsg.payload)).toContain(`<@${ASKER.id}>`);
   expect(JSON.stringify(publicMsg.payload)).toContain("Press Force 1000 Hz.");
-  expect(JSON.stringify(publicMsg.payload)).toContain("support_continue:");
+  expect(payload.components).toBeUndefined();
+  expect(JSON.stringify(payload.embeds)).not.toContain("Still need help");
 });
 
 test("forgetting a member drops their pending description prompt", () => {

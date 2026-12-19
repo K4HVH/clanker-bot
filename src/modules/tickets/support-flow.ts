@@ -160,24 +160,26 @@ export function renderSupportMessage(session: PendingSupport, source: "ticket" |
   const embed = new EmbedBuilder()
     .setColor(ACCENT)
     .setTitle(source === "ask" ? "Docs search" : "Before opening a ticket");
+  const quiet = session.source === "helper" || session.source === "public";
   if (session.searchFailed) {
     embed.setDescription(
-      session.source === "helper"
+      quiet
         ? `Couldn't search the docs right now. You can try the [Help page](${session.helpUrl}).`
         : `Couldn't search the docs right now. You can try the [Help page](${session.helpUrl}) or open a ticket below.`,
     );
   } else if (session.docs.length === 0) {
     embed.setDescription(
-      session.source === "helper"
+      quiet
         ? `No matching answer in the docs. Try the [Help page](${session.helpUrl}).`
         : `No matching answer in the docs. Try the [Help page](${session.helpUrl}), or open a ticket below.`,
     );
   } else {
     const blocks = session.docs.slice(0, 5).map(docBlock).join("\n\n");
     const intro = source === "ask" ? "Matching docs:" : "Check these docs answers first:";
-    const footer = session.source === "helper" ? "" : "\n\n-# Still stuck? Use **Still need help** below.";
+    const footer = quiet ? "" : "\n\n-# Still stuck? Use **Still need help** below.";
     embed.setDescription(clip(`${intro}\n\n${blocks}${footer}`, 4096));
   }
+  if (session.source === "public") return { embeds: [embed], components: [] };
   const row = new ActionRowBuilder<ButtonBuilder>();
   if (session.docs.length > 0 && !session.searchFailed) {
     row.addComponents(
@@ -555,7 +557,7 @@ export const supportComponents: ComponentHandler[] = [
         .send({
           content: mention,
           embeds: rendered.embeds,
-          components: rendered.components,
+          ...(rendered.components.length ? { components: rendered.components } : {}),
           allowedMentions: { parse: [], users: mention ? [session.askerId] : [] },
           ...(session.targetMessageId ? { reply: { messageReference: session.targetMessageId, failIfNotExists: false } } : {}),
         })
@@ -786,7 +788,7 @@ const onMessage: Listener<Events.MessageCreate> = {
       .send({
         content: mention,
         embeds: rendered.embeds,
-        components: rendered.components,
+        ...(rendered.components.length ? { components: rendered.components } : {}),
         allowedMentions: { parse: [], users: mention ? [askerId] : [] },
         reply: { messageReference: message.id, failIfNotExists: false },
       })
