@@ -143,12 +143,29 @@ function jsonResponse(body: unknown, status = 200): Response {
   return new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
 }
 
-function stubFetch(opts: { docs?: SearchDoc[]; rows?: unknown[]; searchStatus?: number; searchThrows?: boolean } = {}) {
+function stubFetch(opts: {
+  docs?: SearchDoc[];
+  rows?: unknown[];
+  searchStatus?: number;
+  searchThrows?: boolean;
+  confident?: boolean;
+  answerRows?: unknown[];
+} = {}) {
   const calls: { url: string; body: unknown }[] = [];
   const fetchImpl = (async (url: string, init: RequestInit) => {
-    calls.push({ url: String(url), body: JSON.parse(String(init.body ?? "{}")) });
+    const u = String(url);
+    calls.push({ url: u, body: JSON.parse(String(init.body ?? "{}")) });
     if (opts.searchThrows) throw new Error("offline");
     if (opts.searchStatus && opts.searchStatus !== 200) return new Response("nope", { status: opts.searchStatus });
+    if (u.endsWith("/api/answer")) {
+      const docs = (opts.docs ?? DOCS).filter((d) => d.kind === "help");
+      return jsonResponse({
+        query: "q",
+        confident: opts.confident ?? true,
+        results: opts.answerRows ?? docs.map((d, i) => ({ ...d, score: 10 - i })),
+        helpUrl: "https://medius.k4tech.net/guide/help",
+      });
+    }
     return jsonResponse({
       query: "q",
       results: opts.rows ?? opts.docs ?? DOCS,
@@ -162,6 +179,7 @@ function supportContext(fetchImpl: typeof fetch, opts: { check?: boolean; questi
   const ctx = silentContext();
   ctx.config.set(GUILD_ID, CONFIG_KEYS.docsSearchEnabled, true);
   ctx.config.set(GUILD_ID, CONFIG_KEYS.docsSearchUrl, "https://docs.test/api/search");
+  ctx.config.set(GUILD_ID, CONFIG_KEYS.docsAnswerUrl, "https://docs.test/api/answer");
   ctx.config.set(GUILD_ID, CONFIG_KEYS.docsSearchResults, 2);
   ctx.config.set(GUILD_ID, CONFIG_KEYS.modLogChannelId, "logs");
   ctx.config.set(GUILD_ID, CONFIG_KEYS.memberLogChannelId, "logs");
@@ -193,6 +211,22 @@ async function runAskCommand(ctx: AppContext, guild: Guild, question = "my logit
   return { replies, edits };
 }
 
+async function runSearchCommand(ctx: AppContext, guild: Guild, query = "flash") {
+  const replies: unknown[] = [];
+  const edits: unknown[] = [];
+  const interaction = {
+    guild,
+    user: USER,
+    options: { getString: () => query },
+    reply: async (p: unknown) => void replies.push(p),
+    deferReply: async () => {},
+    editReply: async (p: unknown) => void edits.push(p),
+  };
+  const command = supportModule.commands![1]!;
+  await command.execute(interaction as unknown as ChatInputCommandInteraction, ctx);
+  return { replies, edits };
+}
+
 function fakeButton(opts: { customId: string; guild: Guild; userId?: string; messageId?: string }) {
   const updates: unknown[] = [];
   const replies: unknown[] = [];
@@ -218,9 +252,8 @@ function fakeButton(opts: { customId: string; guild: Guild; userId?: string; mes
   return { interaction, updates, replies, followUps, editReplies, messageEdits, wasDeferred: () => deferred };
 }
 
-test("the support module registers /ask, the Search docs context menu and docs search components", () => {
-  const data = supportModule.commands![0]!.data.toJSON() as { name: string };
-  expect(data.name).toBe("ask");
+test("the support module registers /ask, /search, the Search docs context menu and docs search components", () => {
+  expect(supportModule.commands!.map((c) => (c.data.toJSON() as { name: string }).name)).toEqual(["ask", "search"]);
   const ctxMenu = supportModule.contextCommands![0]!.data.toJSON() as { name: string; type: number };
   expect(ctxMenu.name).toBe("Search docs");
   expect(ctxMenu.type).toBe(3);
@@ -228,7 +261,7 @@ test("the support module registers /ask, the Search docs context menu and docs s
   expect(supportModule.listeners?.length).toBe(1);
 });
 
-test("/ask calls the general search API and shows docs, links and buttons", async () => {
+test("/ask calls the answer API and shows Help answers, links and buttons", async () => {
   const { fetchImpl, calls } = stubFetch();
   const ctx = supportContext(fetchImpl);
   const { guild } = makeGuild();
@@ -236,8 +269,8 @@ test("/ask calls the general search API and shows docs, links and buttons", asyn
   expect(replies).toEqual([]);
   expect(calls).toEqual([
     {
-      url: "https://docs.test/api/search",
-      body: { query: "my logitech mouse runs at 125hz", limit: 10, kinds: ["help", "docs", "releases", "devices"] },
+      url: "https://docs.test/api/answer",
+      body: { query: "my logitech mouse runs at 125hz", limit: 2 },
     },
   ]);
   const shown = JSON.stringify(edits);
@@ -270,18 +303,22 @@ test("/ask shows search unavailable and offers a ticket when the endpoint is dow
   expect(getSupportStats(ctx.db, GUILD_ID).some((s) => s.metric === "search_error")).toBe(true);
 });
 
-test("/ask skips empty-text entries and shows no match when every entry is empty", async () => {
-  const { fetchImpl } = stubFetch({ docs: [{ ...HELPDOC, text: "", snippet: "" }, PAGEDOC] });
+test("/ask skips empty-text entries and shows no match when every entry is empty or below confidence", async () => {
+  const second = { ...HELPDOC, path: "/guide/help#in-use", title: "Another tab or program has this box open", text: "Close it or press Disconnect.", url: "https://medius.k4tech.net/guide/help#in-use" };
+  const { fetchImpl } = stubFetch({ docs: [{ ...HELPDOC, text: "", snippet: "" }, second] });
   const ctx = supportContext(fetchImpl);
   const { guild } = makeGuild();
   const { edits } = await runAskCommand(ctx, guild);
-  expect(JSON.stringify(edits)).toContain("Choose a release");
-  expect(JSON.stringify(edits)).not.toContain("Logitech");
+  expect(JSON.stringify(edits)).toContain("Close it or press Disconnect.");
+  expect(JSON.stringify(edits)).not.toContain("Press Force 1000 Hz.");
   const empty = stubFetch({ docs: [{ ...HELPDOC, text: "", snippet: "" }] });
-  const ctx2 = supportContext(empty.fetchImpl);
-  const res2 = await runAskCommand(ctx2, guild);
+  const res2 = await runAskCommand(supportContext(empty.fetchImpl), guild);
   expect(JSON.stringify(res2.edits)).toContain("No matching answer in the docs");
   expect(JSON.stringify(res2.edits)).toContain("Open a ticket");
+  const low = stubFetch({ confident: false });
+  const res3 = await runAskCommand(supportContext(low.fetchImpl), guild);
+  expect(JSON.stringify(res3.edits)).toContain("No matching answer in the docs");
+  expect(JSON.stringify(res3.edits)).not.toContain("Press Force 1000 Hz.");
 });
 
 test("renderSupportMessage shows the answer line for Help docs, not the link labels", () => {
@@ -648,12 +685,13 @@ const emitMessage = async (ctx: AppContext, message: Message) => {
   await (mentionListener().handle as (ctx: AppContext, ...args: unknown[]) => Promise<void> | void)(ctx, message);
 };
 
-test("@mention in chat posts a public docs answer with no buttons or footer", async () => {
+test("@mention in chat posts a public docs answer with no buttons and a ticket-channel footer", async () => {
   const { fetchImpl, calls } = stubFetch();
   const ctx = supportContext(fetchImpl);
   const fm = fakeMessage({ content: `<@${BOT_ID}> my logitech mouse runs at 125hz` });
   await emitMessage(ctx, fm.message);
-  expect(calls[0]!.body).toMatchObject({ query: "my logitech mouse runs at 125hz", kinds: ["help", "docs", "releases", "devices"] });
+  expect(calls[0]!.url).toBe("https://docs.test/api/answer");
+  expect(calls[0]!.body).toMatchObject({ query: "my logitech mouse runs at 125hz", limit: 2 });
   expect(fm.sent).toHaveLength(1);
   const payload = fm.sent[0] as { embeds: unknown[]; components?: unknown; allowedMentions: unknown };
   expect(JSON.stringify(payload.embeds)).toContain("Press Force 1000 Hz.");
@@ -663,16 +701,13 @@ test("@mention in chat posts a public docs answer with no buttons or footer", as
   expect(payload.allowedMentions).toEqual({ parse: [], users: [] });
 });
 
-test("public docs answers with no match or a failed search have no ticket-below wording or buttons", async () => {
-  for (const opts of [{ docs: [] }, { searchThrows: true }]) {
+test("public mentions stay silent with low confidence, no matches, or a failed answer lookup", async () => {
+  for (const opts of [{ docs: [] }, { searchThrows: true }, { confident: false }]) {
     const { fetchImpl } = stubFetch(opts);
     const ctx = supportContext(fetchImpl);
     const fm = fakeMessage({ content: `<@${BOT_ID}> my logitech mouse runs at 125hz`, authorId: `u-${JSON.stringify(opts)}` });
     await emitMessage(ctx, fm.message);
-    const payload = fm.sent[0] as { embeds: unknown[]; components?: unknown };
-    const text = JSON.stringify(payload.embeds);
-    expect(text).not.toContain("below");
-    expect(payload.components).toBeUndefined();
+    expect(fm.sent, JSON.stringify(opts)).toHaveLength(0);
   }
 });
 
@@ -980,15 +1015,14 @@ test("mentions in the configured log channel are skipped", async () => {
 });
 
 
-test("Help answers are shown before other docs even when the API returns a page first", async () => {
-  const { fetchImpl } = stubFetch({ docs: [PAGEDOC, HELPDOC] });
+test("/ask treats a non-Help row from the answer API as an unavailable lookup", async () => {
+  const { fetchImpl } = stubFetch({ answerRows: [PAGEDOC] });
   const ctx = supportContext(fetchImpl);
-  ctx.config.set(GUILD_ID, CONFIG_KEYS.docsSearchResults, 1);
   const { guild } = makeGuild();
   const { edits } = await runAskCommand(ctx, guild);
   const text = JSON.stringify(edits);
-  expect(text).toContain(HELPDOC.url);
-  expect(text).not.toContain(PAGEDOC.url);
+  expect(text).toContain("Couldn't search the docs right now");
+  expect(text).toContain("Open a ticket");
 });
 
 test("a helper's context-menu result without docs points only at the Help page", async () => {
@@ -1203,4 +1237,50 @@ test("public docs embeds link the ticket channel, and fall back to the ticket pa
   expect(renderSupportMessage(without, "ask").embeds[0]!.toJSON().description).toContain(
     "Still need help? Open a ticket from the ticket panel.",
   );
+});
+
+
+test("/search calls the full search API and shows pages, APIs and functions ephemerally", async () => {
+  const { fetchImpl, calls } = stubFetch({ docs: [PAGEDOC] });
+  const ctx = supportContext(fetchImpl);
+  const { guild } = makeGuild();
+  const { replies, edits } = await runSearchCommand(ctx, guild, "move_rel");
+  expect(replies).toEqual([]);
+  expect(calls).toEqual([
+    {
+      url: "https://docs.test/api/search",
+      body: { query: "move_rel", limit: 2, kinds: ["help", "docs", "releases", "devices"] },
+    },
+  ]);
+  const shown = JSON.stringify(edits);
+  expect(shown).toContain("Docs search");
+  expect(shown).toContain("Choose a release and flash both chips over USB2.");
+  expect(shown).toContain("https://medius.k4tech.net/dashboard/flash");
+  expect(shown).not.toContain("support_continue:");
+
+  const headings = stubFetch({ docs: [{ ...PAGEDOC, title: "Install", crumb: "Help", text: "", snippet: "", url: "https://medius.k4tech.net/guide/help#q-install" }] });
+  const heading = await runSearchCommand(supportContext(headings.fetchImpl), guild, "install");
+  expect(JSON.stringify(heading.edits)).toContain("[Install](https://medius.k4tech.net/guide/help#q-install)");
+  expect(JSON.stringify(heading.edits)).not.toContain("Choose a release");
+});
+
+test("/search refuses cleanly when docs search is off and reports an empty search or failure", async () => {
+  const off = stubFetch();
+  const ctx = silentContext();
+  ctx.fetch = off.fetchImpl;
+  const { guild } = makeGuild();
+  const { replies } = await runSearchCommand(ctx, guild);
+  expect(JSON.stringify(replies)).toContain("isn't enabled");
+  expect(off.calls).toEqual([]);
+
+  const none = stubFetch({ docs: [] });
+  const empty = await runSearchCommand(supportContext(none.fetchImpl), guild);
+  expect(JSON.stringify(empty.edits)).toContain("No matching docs");
+  expect(JSON.stringify(empty.edits)).toContain("guide/help");
+
+  const down = stubFetch({ searchThrows: true });
+  const downCtx = supportContext(down.fetchImpl);
+  const failed = await runSearchCommand(downCtx, guild);
+  expect(JSON.stringify(failed.edits)).toContain("Couldn't search the docs right now");
+  expect(getSupportStats(downCtx.db, GUILD_ID).some((s) => s.metric === "search_error")).toBe(true);
 });

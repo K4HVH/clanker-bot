@@ -348,6 +348,7 @@ export default defineServer({
     ticket_check_log_failures: true,
     docs_search_enabled: true,
     docs_search_url: "https://medius.k4tech.net/api/search",
+    docs_answer_url: "https://medius.k4tech.net/api/answer",
     docs_search_results: 3,
     memes_enabled: true,
     memes_success_replies: "",

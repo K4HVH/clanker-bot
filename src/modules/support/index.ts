@@ -4,6 +4,7 @@ import {
   docsSearchComponents,
   runAsk,
   runContextSearch,
+  runSearch,
   supportListeners,
 } from "../tickets/support-flow";
 
@@ -23,6 +24,22 @@ const askCommand: SlashCommand = {
   execute: runAsk,
 };
 
+const searchCommand: SlashCommand = {
+  data: new SlashCommandBuilder()
+    .setName("search")
+    .setDescription("Search all Medius docs.")
+    .setContexts(InteractionContextType.Guild)
+    .addStringOption((o) =>
+      o
+        .setName("query")
+        .setDescription("What to search for")
+        .setRequired(true)
+        .setMinLength(3)
+        .setMaxLength(500),
+    ),
+  execute: runSearch,
+};
+
 const searchContext = {
   data: new ContextMenuCommandBuilder()
     .setName("Search docs")
@@ -33,7 +50,7 @@ const searchContext = {
 
 export const supportModule: BotModule = {
   name: "support",
-  commands: [askCommand],
+  commands: [askCommand, searchCommand],
   contextCommands: [searchContext],
   components: docsSearchComponents,
   listeners: supportListeners,

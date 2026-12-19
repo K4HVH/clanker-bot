@@ -76,9 +76,10 @@ export const CONFIG_KEYS = {
   ticketCheckExemptStaff: "ticket_check_exempt_staff",
   ticketCheckFailText: "ticket_check_fail_text",
   ticketCheckLogFailures: "ticket_check_log_failures",
-  // Docs search: the general site search endpoint used before a ticket and by /ask.
+  // Docs search: the site endpoints used before a ticket, by /ask, public mentions and /search.
   docsSearchEnabled: "docs_search_enabled",
   docsSearchUrl: "docs_search_url",
+  docsAnswerUrl: "docs_answer_url",
   docsSearchResults: "docs_search_results",
   logMessageEvents: "log_message_events",
   logMemberEvents: "log_member_events",
@@ -263,11 +264,12 @@ export const REGISTRY: Setting[] = [
   { key: K.ticketCheckExemptStaff, category: "ticket-check", type: "bool", default: true, label: "Exempt staff", description: "Let Manage Server holders and the ticket staff role skip the check. A ticket staff opens for someone else with /ticket open for: is never gated either way." },
   { key: K.ticketCheckFailText, category: "ticket-check-results", type: "text", default: "Ask in the public help channels instead: more people see a question there, and an answer usually comes back sooner.", label: "Failure text", description: "Shown when someone doesn't pass, under the score. Point them at whichever channel you want them asking in; the bot supplies the verdict and the retry time around it." },
   { key: K.ticketCheckLogFailures, category: "ticket-check-results", type: "bool", default: true, label: "Log failures to the mod log", description: "Post who failed, what they answered, and when their cooldown lifts. Turn off if it gets noisy: the check keeps working either way." },
-  // Docs search: answer from the site's general search before a ticket and from /ask.
-  // Off by default.
-  { key: K.docsSearchEnabled, category: "docs-search", type: "bool", default: false, label: "Show docs before opening a ticket", description: "After someone describes their problem, search the docs site and show matching answers before the intelligence check and an optional /ask command. Off by default." },
-  { key: K.docsSearchUrl, category: "docs-search", type: "text", default: "https://medius.k4tech.net/api/search", label: "Docs search URL", description: "The medius-docs general search endpoint (POST JSON {query, limit, kinds, sections}). The ticket helper and /ask use it." },
-  { key: K.docsSearchResults, category: "docs-search", type: "int", min: 1, max: 5, default: 3, label: "Docs to show", description: "How many matching docs or Help answers the docs screen shows before the ticket check." },
+  // Docs search: answer from the site's Help answer API before a ticket, from /ask and
+  // from public mentions; /search uses the full search endpoint. Off by default.
+  { key: K.docsSearchEnabled, category: "docs-search", type: "bool", default: false, label: "Show docs before opening a ticket", description: "After someone describes their problem, show matching Help answers or the no-match screen before the intelligence check and an optional /ask command; also enables /search, public mentions and the Search docs menu. Off by default." },
+  { key: K.docsSearchUrl, category: "docs-search", type: "text", default: "https://medius.k4tech.net/api/search", label: "Docs search URL", description: "The medius-docs full search endpoint (POST JSON {query, limit, kinds, sections}), used by /search." },
+  { key: K.docsAnswerUrl, category: "docs-search", type: "text", default: "https://medius.k4tech.net/api/answer", label: "Docs answer URL", description: "The medius-docs Help answer endpoint (POST JSON {query, limit}). Used by /ask, public mentions, the Search docs button and menu, and ticket docs." },
+  { key: K.docsSearchResults, category: "docs-search", type: "int", min: 1, max: 5, default: 3, label: "Docs to show", description: "How many matching docs or Help answers the docs screen shows." },
   // Memes: @-mention moderation ("@bot ban @user"). Runs the real mod pipeline for people who
   // hold the permission; snarks at those who don't. All replies pull a random line from the lists
   // (blank = built-in defaults). Placeholders: {mod}, {target}, {action}.

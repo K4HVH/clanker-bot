@@ -50,6 +50,8 @@ test("accepts an empty text entry as valid, and rejects malformed rows", async (
     { ...doc, kind: "external" },
     { ...doc, section: "" },
     { ...doc, url: "not a url" },
+    { ...doc, url: "https://docs.test/help\nfoo" },
+    { ...doc, url: "https://docs.test/foo)bar" },
     { ...doc, path: "guide/help" },
     { ...doc, crumb: 4 },
     { ...doc, caption: 2 },
@@ -97,6 +99,13 @@ test("rejects a malformed helpUrl and answers nothing for an empty query", async
     fetchImpl: (async () => new Response(JSON.stringify({ results: [], helpUrl: "javascript:alert(1)" }), { status: 200 })) as unknown as typeof fetch,
   });
   expect(bad.docs).toBeNull();
+  const badControl = await searchDocs({
+    url: "https://docs.test/api/search",
+    query: "x",
+    limit: 3,
+    fetchImpl: (async () => new Response(JSON.stringify({ results: [], helpUrl: "https://docs.test/help\nfoo" }), { status: 200 })) as unknown as typeof fetch,
+  });
+  expect(badControl.docs).toBeNull();
   let called = false;
   const empty = await searchDocs({
     url: "https://docs.test/api/search",
@@ -124,4 +133,76 @@ test("respects the limit and rejects a reply with a malformed row", async () => 
     "/y",
   ]);
   expect((await call([doc, { ...doc, title: "" }])).docs).toBeNull();
+});
+
+import { askDocs } from "../../src/lib/docs-search";
+
+test("askDocs posts query and limit to the answer endpoint and reads Help answers with scores", async () => {
+  let sent: { url: string; init: RequestInit } | undefined;
+  const fetchImpl = (async (url: string, init: RequestInit) => {
+    sent = { url, init };
+    return new Response(
+      JSON.stringify({ query: "logitech", confident: true, results: [{ ...doc, score: 7.5 }], helpUrl: "https://docs.test/help" }),
+      { status: 200 },
+    );
+  }) as unknown as typeof fetch;
+  const out = await askDocs({ url: "https://docs.test/api/answer", query: " logitech ", limit: 2, fetchImpl });
+  expect(out).toEqual({ docs: [{ ...doc, score: 7.5 }], confident: true, helpUrl: "https://docs.test/help" });
+  expect(sent!.url).toBe("https://docs.test/api/answer");
+  expect(sent!.init.method).toBe("POST");
+  expect(JSON.parse(String(sent!.init.body))).toEqual({ query: "logitech", limit: 2 });
+});
+
+test("askDocs carries confident false through, rejects malformed answer rows, and fails open", async () => {
+  const call = (body: unknown, status = 200) =>
+    askDocs({
+      url: "https://docs.test/api/answer",
+      query: "x",
+      limit: 3,
+      fetchImpl: (async () => new Response(typeof body === "string" ? body : JSON.stringify(body), { status })) as unknown as typeof fetch,
+    });
+  const low = await call({ confident: false, results: [{ ...doc, score: -2 }], helpUrl: "https://docs.test/help" });
+  expect(low.docs).toHaveLength(1);
+  expect(low.confident).toBe(false);
+  for (const results of [
+    [{ ...doc, score: "7" }],
+    [{ ...doc, kind: "docs", score: 7 }],
+    [{ ...doc, path: "guide/help", score: 7 }],
+    [{ ...doc, title: "", score: 7 }],
+    [{ ...doc, url: "javascript:alert(1)", score: 7 }],
+  ]) {
+    expect((await call({ confident: true, results, helpUrl: "https://docs.test/help" })).docs, JSON.stringify(results)).toBeNull();
+  }
+  expect((await call({ results: [doc], helpUrl: "https://docs.test/help" })).docs).toBeNull();
+  expect((await call({ confident: true, results: [], helpUrl: "javascript:alert(1)" })).docs).toBeNull();
+  expect((await call({ confident: true, results: [], helpUrl: "https://docs.test/help\nfoo" })).docs).toBeNull();
+  expect((await call("nope", 500)).docs).toBeNull();
+  expect((await call("{")).docs).toBeNull();
+});
+
+test("askDocs skips the request for an empty query and clips long queries under 2 KB", async () => {
+  let called = false;
+  const empty = await askDocs({
+    url: "https://docs.test/api/answer",
+    query: "  ",
+    limit: 3,
+    fetchImpl: (async () => {
+      called = true;
+      return new Response("{}");
+    }) as unknown as typeof fetch,
+  });
+  expect(empty).toEqual({ docs: [], confident: false, helpUrl: "https://docs.test/guide/help" });
+  expect(called).toBe(false);
+  const seen: string[] = [];
+  await askDocs({
+    url: "https://docs.test/api/answer",
+    query: "😀".repeat(500),
+    limit: 3,
+    fetchImpl: (async (_url: string, init: RequestInit) => {
+      seen.push(String(init.body));
+      return new Response(JSON.stringify({ confident: false, results: [], helpUrl: "https://docs.test/help" }));
+    }) as unknown as typeof fetch,
+  });
+  expect(new TextEncoder().encode(seen[0]!).byteLength).toBeLessThanOrEqual(2048);
+  expect((JSON.parse(seen[0]!) as { query: string }).query.length).toBeLessThanOrEqual(500);
 });

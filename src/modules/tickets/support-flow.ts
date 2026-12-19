@@ -25,7 +25,7 @@ import type { ComponentHandler, ContextCommand, Listener } from "../../core/modu
 import { bumpSupportStat } from "../../db/support";
 import { getTicketByChannel } from "../../db/tickets";
 import { CONFIG_KEYS } from "../../lib/config";
-import { type SearchDoc, searchDocs } from "../../lib/docs-search";
+import { askDocs, type SearchDoc, searchDocs } from "../../lib/docs-search";
 import { ACCENT, clip, OK } from "../../lib/embeds";
 import { idFor } from "../../server/runtime";
 import { detectMemeAction } from "../../lib/meme-command";
@@ -127,27 +127,21 @@ export async function lookUpSupport(
   description: string,
 ): Promise<SupportLookup> {
   const wanted = ctx.config.getEffective<number>(guildId, CONFIG_KEYS.docsSearchResults);
-  const limit = Math.min(50, Math.max(10, wanted * 3));
-  const outcome = await searchDocs({
-    url: ctx.config.getEffective<string>(guildId, CONFIG_KEYS.docsSearchUrl),
+  const outcome = await askDocs({
+    url: ctx.config.getEffective<string>(guildId, CONFIG_KEYS.docsAnswerUrl),
     query: description,
-    limit,
+    limit: wanted,
     fetchImpl: ctx.fetch,
   });
   if (outcome.docs === null) {
     bumpSupportStat(ctx.db, guildId, "search_error");
     return { docs: null, helpUrl: outcome.helpUrl };
   }
-  const docs = outcome.docs
-    .filter((d) => d.text.trim().length > 0)
-    .map((doc, i) => ({ doc, i }))
-    .sort((a, b) => (a.doc.kind === "help" ? 0 : 1) - (b.doc.kind === "help" ? 0 : 1) || a.i - b.i)
-    .slice(0, wanted)
-    .map(({ doc }) => doc);
+  const docs = outcome.confident ? outcome.docs.filter((d) => d.text.trim().length > 0).slice(0, wanted) : [];
   return { docs, helpUrl: outcome.helpUrl };
 }
 
-const plain = (s: string) => s.replace(/[[\]]/g, "\\$&");
+const plain = (s: string) => s.replace(/[\\[\]]/g, "\\$&");
 
 function docBlock(doc: SearchDoc): string {
   const title = clip(plain(doc.title), 120);
@@ -303,6 +297,56 @@ export async function runAsk(
   const question = interaction.options.getString("question", true).trim();
   await interaction.deferReply({ flags: MessageFlags.Ephemeral });
   await startEphemeralDocsSearch(interaction, ctx, question);
+}
+
+function searchBlock(doc: SearchDoc): string {
+  const title = clip(plain(doc.title), 120);
+  const where = (doc.crumb || doc.section).replace(/\s*\n\s*/g, " ").trim();
+  const body = (doc.snippet || doc.text).replace(/\s*\n\s*/g, " ").trim();
+  const head = `**[${title}](${doc.url})**${where ? `\n-# ${where}` : ""}`;
+  return body ? `${head}\n${clip(body, 300)}` : head;
+}
+
+function renderSearchMessage(docs: SearchDoc[], helpUrl: string, searchFailed = false): { embeds: [EmbedBuilder] } {
+  const embed = new EmbedBuilder().setColor(ACCENT).setTitle("Docs search");
+  if (searchFailed) {
+    embed.setDescription(`Couldn't search the docs right now. You can try the [Help page](${helpUrl}).`);
+  } else if (docs.length === 0) {
+    embed.setDescription(`No matching docs. Try a shorter query or the [Help page](${helpUrl}).`);
+  } else {
+    embed.setDescription(clip(docs.map(searchBlock).join("\n\n"), 4096));
+  }
+  return { embeds: [embed] };
+}
+
+export async function runSearch(
+  interaction: ChatInputCommandInteraction,
+  ctx: AppContext,
+): Promise<void> {
+  const guild = interaction.guild;
+  if (!guild) {
+    await interaction.reply({ content: "Run this in the server.", flags: MessageFlags.Ephemeral });
+    return;
+  }
+  if (!ctx.config.getEffective<boolean>(guild.id, CONFIG_KEYS.docsSearchEnabled)) {
+    await interaction.reply({ content: "The docs search isn't enabled in this server yet.", flags: MessageFlags.Ephemeral });
+    return;
+  }
+  const query = interaction.options.getString("query", true).trim();
+  await interaction.deferReply({ flags: MessageFlags.Ephemeral });
+  const wanted = ctx.config.getEffective<number>(guild.id, CONFIG_KEYS.docsSearchResults);
+  const outcome = await searchDocs({
+    url: ctx.config.getEffective<string>(guild.id, CONFIG_KEYS.docsSearchUrl),
+    query,
+    limit: wanted,
+    fetchImpl: ctx.fetch,
+  });
+  if (outcome.docs === null) {
+    bumpSupportStat(ctx.db, guild.id, "search_error");
+    await interaction.editReply(renderSearchMessage([], outcome.helpUrl, true));
+    return;
+  }
+  await interaction.editReply(renderSearchMessage(outcome.docs.slice(0, wanted), outcome.helpUrl));
 }
 
 async function continueToTicket(
@@ -778,6 +822,7 @@ const onMessage: Listener<Events.MessageCreate> = {
     lastPublicTrigger.set(key, now);
 
     const result = await lookUpSupport(ctx, guildId, query);
+    if (result.docs === null || result.docs.length === 0) return;
     const askerId = helperOnBehalf ? referenced!.author.id : message.author.id;
     const session = createPendingSupport({
       guildId,
