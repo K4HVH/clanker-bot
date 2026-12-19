@@ -30,7 +30,7 @@ export default defineServer({
     requireMfa: true,
   },
   everyone: {
-    permissions: ["CreateInstantInvite", "ReadMessageHistory", "RequestToSpeak"],
+    permissions: ["CreateInstantInvite", "ReadMessageHistory", "RequestToSpeak", "UseApplicationCommands"],
   },
   roles: [
     {

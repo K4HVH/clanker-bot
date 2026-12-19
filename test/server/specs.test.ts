@@ -9,3 +9,9 @@ for (const [name, spec] of Object.entries(SPECS)) {
     expect(spec.name).toBe(name);
   });
 }
+
+test("medius lets members use application commands", () => {
+  const medius = SPECS["medius"];
+  expect(medius).toBeDefined();
+  expect(medius!.everyone.permissions).toContain("UseApplicationCommands");
+});
