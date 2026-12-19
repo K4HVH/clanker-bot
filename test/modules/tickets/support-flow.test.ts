@@ -26,6 +26,7 @@ import {
   sweepSupportSessions,
 } from "../../../src/modules/tickets/support-flow";
 import { silentContext } from "../../helpers/fakes";
+import { putState } from "../../../src/server/state";
 
 const GUILD_ID = "g1";
 const BOT_ID = "123456789012345678";
@@ -167,6 +168,7 @@ function supportContext(fetchImpl: typeof fetch, opts: { check?: boolean; questi
   ctx.config.set(GUILD_ID, CONFIG_KEYS.ticketCheckEnabled, opts.check ?? false);
   ctx.config.set(GUILD_ID, CONFIG_KEYS.ticketCheckQuestions, opts.questions ?? 1);
   ctx.config.set(GUILD_ID, CONFIG_KEYS.ticketCheckRequired, opts.questions ?? 1);
+  putState(ctx.db, GUILD_ID, "channel", "ticket", "ticket-chan");
   ctx.fetch = fetchImpl;
   return ctx;
 }
@@ -655,7 +657,8 @@ test("@mention in chat posts a public docs answer with no buttons or footer", as
   expect(fm.sent).toHaveLength(1);
   const payload = fm.sent[0] as { embeds: unknown[]; components?: unknown; allowedMentions: unknown };
   expect(JSON.stringify(payload.embeds)).toContain("Press Force 1000 Hz.");
-  expect(JSON.stringify(payload.embeds)).not.toContain("Still need help");
+  expect(JSON.stringify(payload.embeds)).toContain("Still need help? Open <#ticket-chan>.");
+  expect(JSON.stringify(payload.embeds)).not.toContain("Use **Still need help** below");
   expect(payload.components).toBeUndefined();
   expect(payload.allowedMentions).toEqual({ parse: [], users: [] });
 });
@@ -880,7 +883,7 @@ test("Post to channel posts the answer publicly citing the asker with no buttons
   expect(JSON.stringify(publicMsg.payload)).toContain(`<@${ASKER.id}>`);
   expect(JSON.stringify(publicMsg.payload)).toContain("Press Force 1000 Hz.");
   expect(payload.components).toBeUndefined();
-  expect(JSON.stringify(payload.embeds)).not.toContain("Still need help");
+  expect(JSON.stringify(payload.embeds)).toContain("Still need help? Open <#ticket-chan>.");
 });
 
 test("forgetting a member drops their pending description prompt", () => {
@@ -1168,4 +1171,36 @@ test("long mention messages still fit the search API limits", async () => {
   expect(fm.sent).toHaveLength(1);
   const body = calls[0]!.body as { query: string };
   expect(body.query).toHaveLength(500);
+});
+
+
+test("public docs embeds link the ticket channel, and fall back to the ticket panel without one", () => {
+  const withChannel = createPendingSupport({
+    guildId: GUILD_ID,
+    askerId: ASKER.id,
+    description: "q",
+    docs: DOCS,
+    helpUrl: "https://medius.k4tech.net/guide/help",
+    searchFailed: false,
+    source: "public",
+    ticketChannelId: "ticket-chan",
+  });
+  const msg = renderSupportMessage(withChannel, "ask");
+  expect(msg.components).toEqual([]);
+  const description = msg.embeds[0]!.toJSON().description!;
+  expect(description).toContain("Still need help? Open <#ticket-chan>.");
+  expect(description).not.toContain("below");
+
+  const without = createPendingSupport({
+    guildId: GUILD_ID,
+    askerId: ASKER.id,
+    description: "q",
+    docs: DOCS,
+    helpUrl: "https://medius.k4tech.net/guide/help",
+    searchFailed: false,
+    source: "public",
+  });
+  expect(renderSupportMessage(without, "ask").embeds[0]!.toJSON().description).toContain(
+    "Still need help? Open a ticket from the ticket panel.",
+  );
 });

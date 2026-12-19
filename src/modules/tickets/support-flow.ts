@@ -27,6 +27,7 @@ import { getTicketByChannel } from "../../db/tickets";
 import { CONFIG_KEYS } from "../../lib/config";
 import { type SearchDoc, searchDocs } from "../../lib/docs-search";
 import { ACCENT, clip, OK } from "../../lib/embeds";
+import { idFor } from "../../server/runtime";
 import { detectMemeAction } from "../../lib/meme-command";
 import { gateTicket } from "./check";
 import { openTicketFlow, quotaDenial } from "./open";
@@ -46,6 +47,7 @@ export interface PendingSupport {
   source: PromptSource;
   channelId?: string;
   targetMessageId?: string;
+  ticketChannelId?: string;
   createdAt: number;
   expiresAt: number;
   // Kept in the map until its TTL so a second click on a button Discord has not yet
@@ -70,6 +72,7 @@ export function createPendingSupport(input: {
   source?: PromptSource;
   channelId?: string;
   targetMessageId?: string;
+  ticketChannelId?: string;
   now?: number;
 }): PendingSupport {
   const now = input.now ?? Date.now();
@@ -86,6 +89,7 @@ export function createPendingSupport(input: {
     source: input.source ?? "ephemeral",
     channelId: input.channelId,
     targetMessageId: input.targetMessageId,
+    ticketChannelId: input.ticketChannelId,
     createdAt: now,
     expiresAt: now + PENDING_TTL_MS,
   };
@@ -161,22 +165,26 @@ export function renderSupportMessage(session: PendingSupport, source: "ticket" |
     .setColor(ACCENT)
     .setTitle(source === "ask" ? "Docs search" : "Before opening a ticket");
   const quiet = session.source === "helper" || session.source === "public";
+  const ticketLine = session.ticketChannelId
+    ? `Still need help? Open <#${session.ticketChannelId}>.`
+    : "Still need help? Open a ticket from the ticket panel.";
+  const publicFooter = session.source === "public" ? `\n\n-# ${ticketLine}` : "";
   if (session.searchFailed) {
     embed.setDescription(
       quiet
-        ? `Couldn't search the docs right now. You can try the [Help page](${session.helpUrl}).`
+        ? `Couldn't search the docs right now. You can try the [Help page](${session.helpUrl}).${publicFooter}`
         : `Couldn't search the docs right now. You can try the [Help page](${session.helpUrl}) or open a ticket below.`,
     );
   } else if (session.docs.length === 0) {
     embed.setDescription(
       quiet
-        ? `No matching answer in the docs. Try the [Help page](${session.helpUrl}).`
+        ? `No matching answer in the docs. Try the [Help page](${session.helpUrl}).${publicFooter}`
         : `No matching answer in the docs. Try the [Help page](${session.helpUrl}), or open a ticket below.`,
     );
   } else {
     const blocks = session.docs.slice(0, 5).map(docBlock).join("\n\n");
     const intro = source === "ask" ? "Matching docs:" : "Check these docs answers first:";
-    const footer = quiet ? "" : "\n\n-# Still stuck? Use **Still need help** below.";
+    const footer = session.source === "helper" ? "" : session.source === "public" ? publicFooter : "\n\n-# Still stuck? Use **Still need help** below.";
     embed.setDescription(clip(`${intro}\n\n${blocks}${footer}`, 4096));
   }
   if (session.source === "public") return { embeds: [embed], components: [] };
@@ -550,6 +558,7 @@ export const supportComponents: ComponentHandler[] = [
         source: "public",
         channelId: session.channelId,
         targetMessageId: session.targetMessageId,
+        ticketChannelId: idFor(ctx.db, button.guild.id, "channel", "ticket"),
       });
       const rendered = renderSupportMessage(publicPrompt, "ask");
       const mention = session.askerId !== button.user.id ? `<@${session.askerId}>` : undefined;
@@ -781,6 +790,7 @@ const onMessage: Listener<Events.MessageCreate> = {
       source: "public",
       channelId: message.channelId,
       targetMessageId: helperOnBehalf ? referenced!.id : message.id,
+      ticketChannelId: idFor(ctx.db, guildId, "channel", "ticket"),
     });
     const rendered = renderSupportMessage(session, "ask");
     const mention = askerId !== message.author.id ? `<@${askerId}>` : undefined;
