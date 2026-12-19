@@ -1125,6 +1125,25 @@ test("skipped log channels fetch no referenced message, and sweeping clears the 
   expect(third.sent).toHaveLength(1);
 });
 
+test("@mention moderation commands are left to the memes module and do not trigger a docs search", async () => {
+  const { fetchImpl, calls } = stubFetch();
+  const ctx = supportContext(fetchImpl);
+  for (const [i, content] of [
+    `<@${BOT_ID}> ban <@999999999999999999>`,
+    `<@${BOT_ID}> timeout <@999999999999999999> 10m`,
+    `<@!${BOT_ID}> kick <@999999999999999999>`,
+  ].entries()) {
+    const fm = fakeMessage({ content, authorId: `u-meme-${i}` });
+    await emitMessage(ctx, fm.message);
+    expect(fm.sent, content).toHaveLength(0);
+  }
+  expect(calls).toEqual([]);
+  const normal = fakeMessage({ content: `<@${BOT_ID}> how do i ban a device on the box`, authorId: "u-question" });
+  await emitMessage(ctx, normal.message);
+  expect(normal.sent).toHaveLength(1);
+  expect(calls).toHaveLength(1);
+});
+
 test("long mention messages still fit the search API limits", async () => {
   const { fetchImpl, calls } = stubFetch();
   const ctx = supportContext(fetchImpl);

@@ -27,6 +27,7 @@ import { getTicketByChannel } from "../../db/tickets";
 import { CONFIG_KEYS } from "../../lib/config";
 import { type SearchDoc, searchDocs } from "../../lib/docs-search";
 import { ACCENT, clip, OK } from "../../lib/embeds";
+import { detectMemeAction } from "../../lib/meme-command";
 import { gateTicket } from "./check";
 import { openTicketFlow, quotaDenial } from "./open";
 import { isTicketStaff, minSubjectWords, subjectDenial } from "./shared";
@@ -733,6 +734,9 @@ const onMessage: Listener<Events.MessageCreate> = {
     const repliedUser = message.mentions.repliedUser;
     const referenceId = message.reference?.messageId;
     if (!mentioned && !referenceId) return;
+    const content = message.content ?? "";
+    const botMention = content.match(new RegExp(`<@!?${me}>`));
+    if (mentioned && botMention && detectMemeAction(content.slice((botMention.index ?? 0) + botMention[0].length))) return;
     if (!mentioned && repliedUser && repliedUser.id !== me) return;
     if (getTicketByChannel(ctx.db, message.channelId)) return;
     const modLog = ctx.config.get<string>(guildId, CONFIG_KEYS.modLogChannelId);
