@@ -37,7 +37,8 @@ import { bumpSupportStat } from "../../db/support";
 import { clearCheckResult, getFamilyStats, recordCheckPass } from "../../db/ticket-check";
 import { CONFIG_KEYS } from "../../lib/config";
 import { panelMessage } from "../../lib/panels";
-import { userValue } from "../../lib/modlog";
+import { logModAlert, userValue } from "../../lib/modlog";
+import { logDocsLookup } from "../../lib/support-log";
 import { buildTicketArchive } from "../../lib/ticket-transcript";
 import {
   checkComponents,
@@ -253,6 +254,7 @@ async function submitDescription(
   }
   const result = await lookUpSupport(ctx, guild.id, subject);
   bumpSupportStat(ctx.db, guild.id, "ticket_prompt", "");
+  await logDocsLookup(ctx, guild, { by: user, source: "Ticket prompt", query: subject, docs: result.docs });
   if (result.docs === null) {
     await gateOrOpen(ctx, guild, user, subject, undefined, edit);
     return;
@@ -281,6 +283,21 @@ const panelSub: Subcommand = {
     }
     await interaction.channel.send(panelMessage("ticket", ctx.config.getEffective<string>(interaction.guildId, CONFIG_KEYS.ticketPanelText)));
     await interaction.reply({ content: "Panel posted.", flags: MessageFlags.Ephemeral });
+    const guild = interaction.guild;
+    if (guild) {
+      await logModAlert(
+        ctx,
+        guild,
+        new EmbedBuilder()
+          .setColor(0x0080ff)
+          .setTitle("Ticket panel posted")
+          .addFields(
+            { name: "By", value: userValue(interaction.user.id, interaction.user.username) },
+            { name: "Channel", value: `<#${interaction.channel.id}>` },
+          )
+          .setTimestamp(new Date()),
+      );
+    }
   },
 };
 
@@ -443,6 +460,19 @@ const holdSub: Subcommand = {
       : hours > 0
         ? `⏱️ Hold released by ${by}: this ticket auto-closes after ${hours}h idle again, counting from now.`
         : `⏱️ Hold released by ${by}: auto-close is off server-wide, so it stays open regardless.`;
+    await logModAlert(
+      ctx,
+      t.guild,
+      new EmbedBuilder()
+        .setColor(hold ? 0xf1c40f : 0x2ecc71)
+        .setTitle(`Ticket #${t.ticket.ticketNumber} ${hold ? "held" : "hold released"}`)
+        .addFields(
+          { name: "By", value: userValue(interaction.user.id, interaction.user.username) },
+          { name: "Opener", value: userValue(t.ticket.openerId) },
+          { name: "Channel", value: `<#${t.channel.id}>` },
+        )
+        .setTimestamp(new Date()),
+    );
     await interaction.reply({ content: message });
   },
 };
@@ -482,6 +512,19 @@ const addSub: Subcommand = {
       SendMessages: true,
       ReadMessageHistory: true,
     });
+    await logModAlert(
+      ctx,
+      t.guild,
+      new EmbedBuilder()
+        .setColor(0x0080ff)
+        .setTitle(`Ticket #${t.ticket.ticketNumber} member added`)
+        .addFields(
+          { name: "By", value: userValue(interaction.user.id, interaction.user.username) },
+          { name: "Member", value: userValue(target.id, target.username) },
+          { name: "Channel", value: `<#${t.channel.id}>` },
+        )
+        .setTimestamp(new Date()),
+    );
     await interaction.reply({ content: `Added <@${target.id}> to the ticket.` });
   },
 };
@@ -503,6 +546,19 @@ const removeSub: Subcommand = {
       return;
     }
     await t.channel.permissionOverwrites.delete(target.id).catch(() => {});
+    await logModAlert(
+      ctx,
+      t.guild,
+      new EmbedBuilder()
+        .setColor(0x95a5a6)
+        .setTitle(`Ticket #${t.ticket.ticketNumber} member removed`)
+        .addFields(
+          { name: "By", value: userValue(interaction.user.id, interaction.user.username) },
+          { name: "Member", value: userValue(target.id, target.username) },
+          { name: "Channel", value: `<#${t.channel.id}>` },
+        )
+        .setTimestamp(new Date()),
+    );
     await interaction.reply({ content: `Removed <@${target.id}> from the ticket.` });
   },
 };
@@ -545,6 +601,18 @@ const transcriptSub: Subcommand = {
       files: [new AttachmentBuilder(Buffer.from(ticket.transcript, "utf8"), { name: `ticket-${number}.txt` })],
       flags: MessageFlags.Ephemeral,
     });
+    await logModAlert(
+      ctx,
+      interaction.guild,
+      new EmbedBuilder()
+        .setColor(0x95a5a6)
+        .setTitle(`Ticket #${number} transcript opened`)
+        .addFields(
+          { name: "By", value: userValue(interaction.user.id, interaction.user.username) },
+          { name: "Status", value: ticket.status },
+        )
+        .setTimestamp(new Date()),
+    );
   },
 };
 
@@ -589,6 +657,19 @@ const checkSub: Subcommand = {
         ? `<@${target.id}> is marked as passed: they won't be asked again for ${policy.passDays} days.${off}`
         : `<@${target.id}> is marked as passed, but the pass window is 0 days, so they'll still be asked on their next ticket.${off}`
       : `Cleared <@${target.id}>'s check: any cooldown is lifted, whatever they had open is closed, and they'll sit a fresh one next time.${off}`;
+    await logModAlert(
+      ctx,
+      guild,
+      new EmbedBuilder()
+        .setColor(0x0080ff)
+        .setTitle("Ticket check updated")
+        .addFields(
+          { name: "By", value: userValue(interaction.user.id, interaction.user.username) },
+          { name: "Member", value: userValue(target.id, target.username) },
+          { name: "Action", value: pass ? "Marked passed" : "Cleared" },
+        )
+        .setTimestamp(new Date()),
+    );
     await interaction.reply({ content: message, flags: MessageFlags.Ephemeral });
   },
 };

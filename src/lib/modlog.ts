@@ -175,9 +175,8 @@ async function sendToConfigured(
 ): Promise<void> {
   const channelId = ctx.config.get<string>(guild.id, key);
   if (!channelId) return; // unset is a deliberate opt-out, not a failure
-  const channel =
-    guild.channels.cache.get(channelId) ??
-    (await guild.channels.fetch(channelId).catch(() => null));
+  const cached = guild.channels?.cache?.get?.(channelId);
+  const channel = cached ?? (guild.channels?.fetch ? await guild.channels.fetch(channelId).catch(() => null) : null);
   // Past this point the operator has asked for these logs, so a drop is a fault worth
   // surfacing: a silent one is indistinguishable from "nothing happened", which makes a
   // missing log line impossible to diagnose from the outside.

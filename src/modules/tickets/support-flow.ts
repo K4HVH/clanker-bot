@@ -27,6 +27,15 @@ import { getTicketByChannel } from "../../db/tickets";
 import { CONFIG_KEYS } from "../../lib/config";
 import { askDocs, type SearchDoc, searchDocs } from "../../lib/docs-search";
 import { ACCENT, clip, OK } from "../../lib/embeds";
+import {
+  channelLink,
+  logDocsLookup,
+  logDocsSearch,
+  logSupport,
+  supportContinueEmbed,
+  supportPostedEmbed,
+  supportSolvedEmbed,
+} from "../../lib/support-log";
 import { idFor } from "../../server/runtime";
 import { detectMemeAction } from "../../lib/meme-command";
 import { gateTicket } from "./check";
@@ -142,6 +151,9 @@ export async function lookUpSupport(
 }
 
 const plain = (s: string) => s.replace(/[\\[\]]/g, "\\$&");
+
+const sourceLabel = (source: PromptSource): string =>
+  source === "public" ? "Public" : source === "helper" ? "Helper menu" : "Ephemeral";
 
 function docBlock(doc: SearchDoc): string {
   const title = clip(plain(doc.title), 120);
@@ -261,6 +273,7 @@ async function startEphemeralDocsSearch(
   interaction: ChatInputCommandInteraction | ModalSubmitInteraction,
   ctx: AppContext,
   query: string,
+  source = "/ask",
 ): Promise<void> {
   const guild = interaction.guild;
   if (!guild) return;
@@ -275,6 +288,7 @@ async function startEphemeralDocsSearch(
     source: "ephemeral",
   });
   bumpSupportStat(ctx.db, guild.id, "ask", "");
+  await logDocsLookup(ctx, guild, { by: interaction.user, source, query, docs: result.docs });
   await interaction.editReply(renderSupportMessage(session, "ask"));
 }
 
@@ -296,7 +310,7 @@ export async function runAsk(
   }
   const question = interaction.options.getString("question", true).trim();
   await interaction.deferReply({ flags: MessageFlags.Ephemeral });
-  await startEphemeralDocsSearch(interaction, ctx, question);
+  await startEphemeralDocsSearch(interaction, ctx, question, "/ask");
 }
 
 function searchBlock(doc: SearchDoc): string {
@@ -343,10 +357,13 @@ export async function runSearch(
   });
   if (outcome.docs === null) {
     bumpSupportStat(ctx.db, guild.id, "search_error");
+    await logDocsSearch(ctx, guild, { by: interaction.user, query, docs: null });
     await interaction.editReply(renderSearchMessage([], outcome.helpUrl, true));
     return;
   }
-  await interaction.editReply(renderSearchMessage(outcome.docs.slice(0, wanted), outcome.helpUrl));
+  const docs = outcome.docs.slice(0, wanted);
+  await logDocsSearch(ctx, guild, { by: interaction.user, query, docs });
+  await interaction.editReply(renderSearchMessage(docs, outcome.helpUrl));
 }
 
 async function continueToTicket(
@@ -395,6 +412,18 @@ async function continueToTicket(
     await button.deferUpdate();
   }
   bumpSupportStat(ctx.db, guild.id, "continued", "");
+  await logSupport(
+    ctx,
+    guild,
+    supportContinueEmbed({
+      by: button.user,
+      askedBy: session.askerId || undefined,
+      query: session.description,
+      docs: session.docs,
+      source: sourceLabel(session.source),
+      where: button.channelId ? channelLink(guild.id, button.channelId, button.message?.id) : undefined,
+    }),
+  );
 
   const onBehalf = staff && !isAsker;
   if (!onBehalf) {
@@ -525,6 +554,18 @@ export const supportComponents: ComponentHandler[] = [
       }
       session.finished = true;
       bumpSupportStat(ctx.db, button.guild.id, "solved", session.docs[0]?.path ?? "none");
+      await logSupport(
+        ctx,
+        button.guild,
+        supportSolvedEmbed({
+          by: button.user,
+          askedBy: session.askerId || undefined,
+          query: session.description,
+          doc: session.docs[0],
+          source: sourceLabel(session.source),
+          where: button.channelId ? channelLink(button.guild.id, button.channelId, button.message?.id) : undefined,
+        }),
+      );
       if (publicPrompt) {
         await removePublicButtons(button);
       } else {
@@ -619,6 +660,17 @@ export const supportComponents: ComponentHandler[] = [
         await button.editReply({ embeds: [denialEmbed("Couldn't post", "I don't have permission to post in that channel.")], components: [] });
         return;
       }
+      await logSupport(
+        ctx,
+        button.guild,
+        supportPostedEmbed({
+          by: button.user,
+          askedBy: session.askerId || undefined,
+          query: session.description,
+          docs: session.docs,
+          postedIn: channelLink(button.guild.id, channel.id, sent.id),
+        }),
+      );
       await button.editReply({ embeds: [new EmbedBuilder().setColor(OK).setTitle("Posted").setDescription("The docs answer was posted in the channel.")], components: [] });
     },
   },
@@ -734,7 +786,7 @@ export const docsSearchComponents: ComponentHandler[] = [
         await modal.editReply({ content: "The docs search isn't enabled in this server yet." });
         return;
       }
-      await startEphemeralDocsSearch(modal, ctx, question);
+      await startEphemeralDocsSearch(modal, ctx, question, "Search docs button");
     },
   },
 ];
@@ -774,6 +826,15 @@ export async function runContextSearch(
     targetMessageId: target.id,
   });
   const staff = await isTicketStaff(guild, interaction.user.id, ctx);
+  await logDocsLookup(ctx, guild, {
+    by: interaction.user,
+    askedBy: targetIsBot ? undefined : target.author,
+    source: "Search docs menu",
+    query,
+    docs: result.docs,
+    channelId: target.channelId,
+    messageId: target.id,
+  });
   await interaction.editReply(renderHelperMessage(session, staff, targetIsBot));
 }
 
@@ -781,6 +842,8 @@ const onMessage: Listener<Events.MessageCreate> = {
   event: Events.MessageCreate,
   async handle(ctx, message) {
     if (!message.inGuild() || message.author.bot) return;
+    const guild = message.guild;
+    if (!guild) return;
     const guildId = message.guildId;
     if (!ctx.config.getEffective<boolean>(guildId, CONFIG_KEYS.docsSearchEnabled)) return;
     const me = message.client.user?.id;
@@ -838,7 +901,7 @@ const onMessage: Listener<Events.MessageCreate> = {
     });
     const rendered = renderSupportMessage(session, "ask");
     const mention = askerId !== message.author.id ? `<@${askerId}>` : undefined;
-    await message.channel
+    const sent = await message.channel
       .send({
         content: mention,
         embeds: rendered.embeds,
@@ -846,7 +909,18 @@ const onMessage: Listener<Events.MessageCreate> = {
         allowedMentions: { parse: [], users: mention ? [askerId] : [] },
         reply: { messageReference: message.id, failIfNotExists: false },
       })
-      .catch(() => {});
+      .catch(() => null);
+    if (sent) {
+      await logDocsLookup(ctx, guild, {
+        by: message.author,
+        askedBy: helperOnBehalf ? referenced!.author : undefined,
+        source: helperOnBehalf ? "Helper @mention on a message" : mentioned ? (repliedToMe ? "Public @mention and reply" : "Public @mention") : "Public reply",
+        query,
+        docs: result.docs,
+        channelId: message.channelId,
+        messageId: message.id,
+      });
+    }
   },
 };
 

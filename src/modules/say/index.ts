@@ -3,6 +3,7 @@ import {
   ApplicationCommandType,
   ChannelType,
   ContextMenuCommandBuilder,
+  EmbedBuilder,
   type Guild,
   InteractionContextType,
   type MessageContextMenuCommandInteraction,
@@ -16,6 +17,7 @@ import {
   TextInputStyle,
 } from "discord.js";
 import type { BotModule, ComponentHandler, ContextCommand, SlashCommand } from "../../core/module";
+import { logModAlert, userValue } from "../../lib/modlog";
 
 // Build allowedMentions that mirror what the INVOKER could do by hand, so /say can't be used to
 // mass-ping through the bot's elevated permissions. @users is always fine (anyone can ping a user).
@@ -52,7 +54,7 @@ const sayCommand: SlashCommand = {
         .setDescription("Where to post it (default: this channel)")
         .addChannelTypes(ChannelType.GuildText, ChannelType.GuildAnnouncement),
     ),
-  async execute(interaction) {
+  async execute(interaction, ctx) {
     if (!interaction.inGuild()) return;
     if (!interaction.memberPermissions?.has(PermissionFlagsBits.ManageGuild)) {
       await interaction.reply({ content: "You need the Manage Server permission.", flags: MessageFlags.Ephemeral });
@@ -80,6 +82,21 @@ const sayCommand: SlashCommand = {
         : "Couldn't send there. Check I have permission to post in that channel.",
       flags: MessageFlags.Ephemeral,
     });
+    if (sent && interaction.guild) {
+      await logModAlert(
+        ctx,
+        interaction.guild,
+        new EmbedBuilder()
+          .setColor(0x0080ff)
+          .setTitle("Bot message posted")
+          .addFields(
+            { name: "By", value: userValue(interaction.user.id, interaction.user.username) },
+            { name: "Channel", value: `<#${channel.id}>` },
+            { name: "Message", value: content.length > 1024 ? `${content.slice(0, 1023)}…` : content },
+          )
+          .setTimestamp(new Date()),
+      );
+    }
   },
 };
 
@@ -117,7 +134,7 @@ const replyModalHandler: ComponentHandler = {
   customId: "say_reply",
   type: "modal",
   match: "prefix",
-  async handle(interaction) {
+  async handle(interaction, ctx) {
     const modal = interaction as ModalSubmitInteraction;
     if (!modal.inGuild() || !modal.memberPermissions?.has(PermissionFlagsBits.ManageGuild)) {
       await modal.reply({ content: "You need the Manage Server permission.", flags: MessageFlags.Ephemeral });
@@ -144,6 +161,22 @@ const replyModalHandler: ComponentHandler = {
       content: sent ? "✅ Replied." : "Couldn't post the reply (message deleted, or I lack permission here).",
       flags: MessageFlags.Ephemeral,
     });
+    if (sent && modal.guild) {
+      await logModAlert(
+        ctx,
+        modal.guild,
+        new EmbedBuilder()
+          .setColor(0x0080ff)
+          .setTitle("Bot reply posted")
+          .addFields(
+            { name: "By", value: userValue(modal.user.id, modal.user.username) },
+            { name: "Channel", value: `<#${channel.id}>` },
+            { name: "Target", value: `https://discord.com/channels/${modal.guild.id}/${channel.id}/${targetId}` },
+            { name: "Message", value: content.length > 1024 ? `${content.slice(0, 1023)}…` : content },
+          )
+          .setTimestamp(new Date()),
+      );
+    }
   },
 };
 

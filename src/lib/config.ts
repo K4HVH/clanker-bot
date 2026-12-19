@@ -85,6 +85,7 @@ export const CONFIG_KEYS = {
   logMemberEvents: "log_member_events",
   logModActions: "log_mod_actions",
   logServerEvents: "log_server_events",
+  logSupportEvents: "log_support_events",
   memesEnabled: "memes_enabled",
   memesSuccessReplies: "memes_success_replies",
   memesDeniedReplies: "memes_denied_replies",
@@ -201,6 +202,7 @@ export const REGISTRY: Setting[] = [
   { key: K.logMemberEvents, category: "logging", type: "bool", default: true, label: "Log member events", description: "Joins, leaves, nickname changes, and role grants/removes (member log)." },
   { key: K.logModActions, category: "logging", type: "bool", default: true, label: "Log manual mod actions", description: "Bans/unbans/kicks/timeouts done outside the bot, with who and why (mod log)." },
   { key: K.logServerEvents, category: "logging", type: "bool", default: false, label: "Log server structure changes", description: "Channel and role create/delete/edit, with who (member log). Off by default (chatty)." },
+  { key: K.logSupportEvents, category: "logging", type: "bool", default: true, label: "Log support and docs events", description: "Docs answers, searches, public mention replies and support button actions (mod log)." },
   // Automod: content filters (each fires a "violation": delete + record; see Automod Actions
   // for what accumulated violations do). All off by default; re-checked on message edits too.
   { key: K.automodModerateTickets, category: "automod", type: "bool", default: false, label: "Also moderate ticket channels", description: "By default automod ignores ticket channels (private support). Turn on to enforce there too." },

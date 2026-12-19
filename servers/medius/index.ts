@@ -293,6 +293,7 @@ export default defineServer({
     log_member_events: true,
     log_mod_actions: true,
     log_server_events: true,
+    log_support_events: true,
     automod_moderate_tickets: false,
     automod_invites: false,
     automod_links: false,

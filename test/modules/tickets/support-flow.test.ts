@@ -640,6 +640,7 @@ function fakeMessage(opts: {
   referenced?: { id: string; author: { id: string; bot?: boolean }; content: string } | null;
   canSend?: boolean;
   bot?: boolean;
+  guild?: Guild;
 }) {
   const sent: unknown[] = [];
   const author = { id: opts.authorId ?? ASKER.id, username: "author", bot: opts.bot ?? false };
@@ -668,7 +669,7 @@ function fakeMessage(opts: {
     author,
     content: opts.content,
     client: { user: { id: BOT_ID } },
-    guild: { members: { me: { id: BOT_ID } } },
+    guild: opts.guild ?? { members: { me: { id: BOT_ID } } },
     channel,
     reference: opts.referenced ? { messageId: opts.referenced.id } : null,
     mentions: {
@@ -1295,4 +1296,101 @@ test("/search refuses cleanly when docs search is off and reports an empty searc
   const failed = await runSearchCommand(downCtx, guild);
   expect(JSON.stringify(failed.edits)).toContain("Couldn't search the docs right now");
   expect(getSupportStats(downCtx.db, GUILD_ID).some((s) => s.metric === "search_error")).toBe(true);
+});
+
+
+test("/ask logs answer, no-match and failure lookups, and respects the support log toggle", async () => {
+  const ctx = supportContext(stubFetch().fetchImpl);
+  const made = makeGuild();
+  await runAskCommand(ctx, made.guild, "my logitech question");
+  const logged = JSON.stringify(made.logMessages);
+  expect(logged).toContain("Docs answer");
+  expect(logged).toContain("my logitech question");
+  expect(logged).toContain(USER.id);
+  expect(logged).toContain("/ask");
+  expect(logged).toContain(HELPDOC.url);
+
+  const none = makeGuild();
+  await runAskCommand(supportContext(stubFetch({ docs: [] }).fetchImpl), none.guild, "no answer here");
+  const noMatch = JSON.stringify(none.logMessages);
+  expect(noMatch).toContain("Docs: no match");
+  expect(noMatch).toContain("no answer here");
+
+  const down = makeGuild();
+  await runAskCommand(supportContext(stubFetch({ searchThrows: true }).fetchImpl), down.guild, "endpoint down");
+  const failed = JSON.stringify(down.logMessages);
+  expect(failed).toContain("Docs lookup failed");
+  expect(failed).toContain("endpoint down");
+
+  ctx.config.set(GUILD_ID, CONFIG_KEYS.logSupportEvents, false);
+  const off = makeGuild();
+  await runAskCommand(ctx, off.guild, "do not log me");
+  expect(off.logMessages).toEqual([]);
+});
+
+test("/search logs its results, empty searches and failures", async () => {
+  const made = makeGuild();
+  await runSearchCommand(supportContext(stubFetch({ docs: [PAGEDOC] }).fetchImpl), made.guild, "flash");
+  const logged = JSON.stringify(made.logMessages);
+  expect(logged).toContain("Docs search");
+  expect(logged).toContain("flash");
+  expect(logged).toContain(PAGEDOC.url);
+
+  const none = makeGuild();
+  await runSearchCommand(supportContext(stubFetch({ docs: [] }).fetchImpl), none.guild, "nothing");
+  expect(JSON.stringify(none.logMessages)).toContain("Docs search: no match");
+
+  const down = makeGuild();
+  await runSearchCommand(supportContext(stubFetch({ searchThrows: true }).fetchImpl), down.guild, "down");
+  expect(JSON.stringify(down.logMessages)).toContain("Docs search failed");
+});
+
+test("public mentions log the lookup and the triggering message", async () => {
+  const made = makeGuild();
+  const ctx = supportContext(stubFetch().fetchImpl);
+  const fm = fakeMessage({ content: `<@${BOT_ID}> my logitech mouse runs at 125hz`, authorId: "u-log", guild: made.guild });
+  await emitMessage(ctx, fm.message);
+  const logged = JSON.stringify(made.logMessages);
+  expect(logged).toContain("Docs answer");
+  expect(logged).toContain("Public @mention");
+  expect(logged).toContain("https://discord.com/channels/g1/general/msg-1");
+  expect(logged).toContain(HELPDOC.url);
+});
+
+test("context menu lookups and support buttons log their actions", async () => {
+  const made = makeGuild();
+  const ctx = supportContext(stubFetch().fetchImpl);
+  const edits: unknown[] = [];
+  await runContextSearch(
+    {
+      guild: made.guild,
+      user: HELPER,
+      targetMessage: { id: "target-9", author: { id: ASKER.id, username: ASKER.username, bot: false }, content: "my logitech mouse runs at 125hz", channelId: "general" },
+      deferReply: async () => {},
+      editReply: async (p: unknown) => void edits.push(p),
+      reply: async () => {},
+    } as unknown as MessageContextMenuCommandInteraction,
+    ctx,
+  );
+  const ctxLog = JSON.stringify(made.logMessages);
+  expect(ctxLog).toContain("Docs answer");
+  expect(ctxLog).toContain("Search docs menu");
+  expect(ctxLog).toContain(ASKER.id);
+
+  const solved = makeGuild();
+  const session = createPendingSupport({
+    guildId: GUILD_ID,
+    userId: USER.id,
+    description: "my logitech mouse runs at 125hz",
+    docs: DOCS,
+    helpUrl: "https://medius.k4tech.net/guide/help",
+    searchFailed: false,
+  });
+  const router = new ComponentRouter(allComponents(), ctx);
+  const b = fakeButton({ customId: `support_solved:${session.token}`, guild: solved.guild });
+  await router.handle(b.interaction as unknown as ButtonInteraction);
+  const solvedLog = JSON.stringify(solved.logMessages);
+  expect(solvedLog).toContain("Docs marked solved");
+  expect(solvedLog).toContain("my logitech mouse runs at 125hz");
+  expect(solvedLog).toContain(HELPDOC.url);
 });

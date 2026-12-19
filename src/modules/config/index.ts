@@ -6,6 +6,7 @@ import {
   type ButtonInteraction,
   ButtonStyle,
   ContainerBuilder,
+  EmbedBuilder,
   InteractionContextType,
   type MessageComponentInteraction,
   MessageFlags,
@@ -17,10 +18,41 @@ import {
 import type { AppContext } from "../../core/context";
 import type { BotModule, ComponentHandler, SlashCommand } from "../../core/module";
 import { coerceSetting, getSetting, REGISTRY, validateSetting } from "../../lib/config";
+import { logModAlert, userValue } from "../../lib/modlog";
 import { buildModal, buildPanel } from "./panel";
 
 const V2 = MessageFlags.IsComponentsV2;
 const DEFAULT_CATEGORY = "moderation";
+
+const configValue = (v: unknown): string => {
+  const s = v === undefined ? "(unset)" : typeof v === "string" ? v || "(empty)" : JSON.stringify(v);
+  return s.length > 1024 ? `${s.slice(0, 1023)}…` : s;
+};
+
+async function logConfigChange(
+  ctx: AppContext,
+  guild: { id: string } | null | undefined,
+  actor: { id: string; username: string },
+  setting: { key: string; label: string },
+  before: unknown,
+  after: unknown,
+): Promise<void> {
+  if (!guild) return;
+  await logModAlert(
+    ctx,
+    guild as never,
+    new EmbedBuilder()
+      .setColor(0x0080ff)
+      .setTitle("Config changed")
+      .addFields(
+        { name: "By", value: userValue(actor.id, actor.username) },
+        { name: "Setting", value: `${setting.label} (${setting.key})` },
+        { name: "Before", value: configValue(before) },
+        { name: "After", value: configValue(after) },
+      )
+      .setTimestamp(new Date()),
+  );
+}
 
 type Interaction = MessageComponentInteraction | ModalSubmitInteraction;
 
@@ -69,6 +101,17 @@ async function handleExport(
     files: [file],
     flags: MessageFlags.Ephemeral,
   });
+  if (interaction.guild) {
+    await logModAlert(
+      ctx,
+      interaction.guild,
+      new EmbedBuilder()
+        .setColor(0x0080ff)
+        .setTitle("Config exported")
+        .addFields({ name: "By", value: userValue(interaction.user.id, interaction.user.username) })
+        .setTimestamp(new Date()),
+    );
+  }
 }
 
 async function handleImport(
@@ -127,6 +170,21 @@ async function handleImport(
 
     const { applied, skipped } = applyImport(ctx, guildId, incoming);
     await msg.delete().catch(() => {});
+    if (interaction.guild) {
+      await logModAlert(
+        ctx,
+        interaction.guild,
+        new EmbedBuilder()
+          .setColor(0x0080ff)
+          .setTitle("Config imported")
+          .addFields(
+            { name: "By", value: userValue(interaction.user.id, interaction.user.username) },
+            { name: "Applied", value: `${applied}`, inline: true },
+            { name: "Skipped", value: `${skipped}`, inline: true },
+          )
+          .setTimestamp(new Date()),
+      );
+    }
     await interaction.followUp({
       content: `Import complete: **${applied}** applied, **${skipped}** skipped (unknown or invalid). Reopen \`/config\` to see the changes.`,
       flags: MessageFlags.Ephemeral,
@@ -181,7 +239,10 @@ const buttonHandler: ComponentHandler = {
     if (verb === "toggle" && arg) {
       const setting = getSetting(arg);
       if (!setting) return;
-      ctx.config.set(guildId, setting.key, !ctx.config.getEffective<boolean>(guildId, setting.key));
+      const before = ctx.config.getEffective<boolean>(guildId, setting.key);
+      const after = !before;
+      ctx.config.set(guildId, setting.key, after);
+      await logConfigChange(ctx, button.guild, button.user, setting, before, after);
       await button.update({ flags: V2, components: buildPanel(ctx, guildId, setting.category) });
       return;
     }
@@ -235,6 +296,20 @@ const buttonHandler: ComponentHandler = {
     if (verb === "resetyes" && arg) {
       const cleared = ctx.config.reset(guildId);
       ctx.logger.info("config reset", { guildId, cleared });
+      if (button.guild) {
+        await logModAlert(
+          ctx,
+          button.guild,
+          new EmbedBuilder()
+            .setColor(0xe74c3c)
+            .setTitle("Config reset")
+            .addFields(
+              { name: "By", value: userValue(button.user.id, button.user.username) },
+              { name: "Cleared", value: `${cleared} setting(s)` },
+            )
+            .setTimestamp(new Date()),
+        );
+      }
       await button.update({ flags: V2, components: buildPanel(ctx, guildId, arg) });
       return;
     }
@@ -281,18 +356,33 @@ const selectHandler: ComponentHandler = {
       // A refused pick still repaints the panel rather than returning silently: an
       // unanswered interaction is "This interaction failed" with no explanation, and the
       // repaint shows the admin the setting unchanged.
+      const before = ctx.config.getEffective<unknown>(guildId, setting.key);
+      let after: unknown = before;
+      let changed = false;
       if (setting.type === "roles" || setting.type === "multichoice") {
         // The whole selection is the value. An empty pick is stored rather than unset:
         // "nobody is exempt" is a decision, and unsetting would quietly restore the
         // default instead of honouring it.
         const chosen = [...select.values];
-        if (validateSetting(setting, chosen)) ctx.config.set(guildId, setting.key, chosen);
+        if (validateSetting(setting, chosen)) {
+          ctx.config.set(guildId, setting.key, chosen);
+          after = chosen;
+          changed = true;
+        }
       } else {
         // chan / role / choice: one value, or unset when the selection is cleared.
         const chosen = select.values[0];
-        if (chosen === undefined) ctx.config.unset(guildId, setting.key);
-        else if (validateSetting(setting, chosen)) ctx.config.set(guildId, setting.key, chosen);
+        if (chosen === undefined) {
+          ctx.config.unset(guildId, setting.key);
+          after = ctx.config.getEffective<unknown>(guildId, setting.key);
+          changed = true;
+        } else if (validateSetting(setting, chosen)) {
+          ctx.config.set(guildId, setting.key, chosen);
+          after = chosen;
+          changed = true;
+        }
       }
+      if (changed) await logConfigChange(ctx, select.guild, select.user, setting, before, after);
       await select.update({ flags: V2, components: buildPanel(ctx, guildId, setting.category) });
     }
   },
@@ -326,7 +416,9 @@ const modalHandler: ComponentHandler = {
       });
       return;
     }
+    const before = ctx.config.getEffective<unknown>(guildId, setting.key);
     ctx.config.set(guildId, setting.key, value);
+    await logConfigChange(ctx, modal.guild, modal.user, setting, before, value);
 
     if (modal.isFromMessage()) {
       await modal.update({ flags: V2, components: buildPanel(ctx, guildId, setting.category) });
