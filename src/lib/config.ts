@@ -242,7 +242,7 @@ export const REGISTRY: Setting[] = [
   // Tickets
   { key: K.ticketCategoryId, category: "tickets", type: "channel", channelTypes: [ChannelType.GuildCategory], default: undefined, label: "Ticket category", description: "Category that new ticket channels are created under." },
   { key: K.ticketStaffRoleId, category: "tickets", type: "role", default: undefined, label: "Ticket staff role", description: "Role given access to every ticket and pinged when one opens." },
-  { key: K.ticketPanelText, category: "tickets", type: "text", default: "Need help? Click **Open Ticket** to talk to the team privately.", label: "Ticket panel text", description: "Message shown on the /ticket panel above the Open Ticket button." },
+  { key: K.ticketPanelText, category: "tickets", type: "text", default: "Need help? Try `/ask`, `/search`, or @mentioning Clanker first. Click **Open Ticket** to talk to the team privately.", label: "Ticket panel text", description: "Message shown on the /ticket panel above the Open Ticket button." },
   { key: K.ticketMaxOpenPerUser, category: "tickets", type: "int", min: 1, max: 10, default: 2, label: "Max open tickets per user", description: "How many tickets one member may have open at once." },
   { key: K.ticketInactivityHours, category: "tickets", type: "int", min: 0, max: 720, default: 0, label: "Auto-close after inactive hours (0=off)", description: "Auto-close a ticket after this many hours with no messages (warns first). 0 = never." },
   { key: K.ticketDmTranscript, category: "tickets", type: "bool", default: true, label: "DM the transcript to the opener on close", description: "DM the transcript to the ticket opener when it closes." },

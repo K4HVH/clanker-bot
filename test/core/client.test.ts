@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { type Client, Events, Status } from "discord.js";
+import { ActivityType, type Client, Events, Status } from "discord.js";
 import { createClient } from "../../src/core/client";
 import type { Listener } from "../../src/core/module";
 import { silentContext } from "../helpers/fakes";
@@ -74,6 +74,20 @@ test("a leave by a cached member fires GuildMemberRemove and drops them from cac
     );
     expect(seen).toEqual(["alt-2"]);
     expect(guild.members.cache.has("alt-2")).toBe(false);
+  } finally {
+    await client.destroy();
+  }
+});
+
+test("sets the status to point at mentions, /ask and /search when ready", async () => {
+  const activities: unknown[][] = [];
+  const client = createClient([], silentContext());
+  try {
+    client.emit(Events.ClientReady, {
+      user: { tag: "Clanker#1", username: "Clanker", setActivity: (...args: unknown[]) => void activities.push(args) },
+      guilds: { cache: new Map() },
+    } as never);
+    expect(activities).toEqual([["for @Clanker mentions, /ask or /search", { type: ActivityType.Watching }]]);
   } finally {
     await client.destroy();
   }

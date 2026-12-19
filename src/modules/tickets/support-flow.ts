@@ -822,7 +822,6 @@ const onMessage: Listener<Events.MessageCreate> = {
     lastPublicTrigger.set(key, now);
 
     const result = await lookUpSupport(ctx, guildId, query);
-    if (result.docs === null || result.docs.length === 0) return;
     const askerId = helperOnBehalf ? referenced!.author.id : message.author.id;
     const session = createPendingSupport({
       guildId,

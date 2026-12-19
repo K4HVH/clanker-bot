@@ -7,7 +7,7 @@ import { renderPlan } from "../../src/server/render";
 import { defineServer, type ServerSpec, validateSpec } from "../../src/server/spec";
 import { FakeDiscord } from "../helpers/fake-discord";
 
-const DEFAULT_TICKET = "Need help? Click **Open Ticket** to talk to the team privately.";
+const DEFAULT_TICKET = "Need help? Try `/ask`, `/search`, or @mentioning Clanker first. Click **Open Ticket** to talk to the team privately.";
 
 const spec = (over: Partial<ServerSpec> = {}): ServerSpec =>
   defineServer({

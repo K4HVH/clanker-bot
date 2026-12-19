@@ -701,13 +701,25 @@ test("@mention in chat posts a public docs answer with no buttons and a ticket-c
   expect(payload.allowedMentions).toEqual({ parse: [], users: [] });
 });
 
-test("public mentions stay silent with low confidence, no matches, or a failed answer lookup", async () => {
-  for (const opts of [{ docs: [] }, { searchThrows: true }, { confident: false }]) {
+test("public mentions reply with the public no-match screen on low confidence, no matches, or a failed lookup", async () => {
+  const cases: { opts: Parameters<typeof stubFetch>[0]; expected: string }[] = [
+    { opts: { docs: [] }, expected: "No matching answer in the docs. Try the [Help page](https://medius.k4tech.net/guide/help)." },
+    { opts: { searchThrows: true }, expected: "Couldn't search the docs right now. You can try the [Help page](https://docs.test/guide/help)." },
+    { opts: { confident: false }, expected: "No matching answer in the docs. Try the [Help page](https://medius.k4tech.net/guide/help)." },
+  ];
+  for (const { opts, expected } of cases) {
     const { fetchImpl } = stubFetch(opts);
     const ctx = supportContext(fetchImpl);
     const fm = fakeMessage({ content: `<@${BOT_ID}> my logitech mouse runs at 125hz`, authorId: `u-${JSON.stringify(opts)}` });
     await emitMessage(ctx, fm.message);
-    expect(fm.sent, JSON.stringify(opts)).toHaveLength(0);
+    expect(fm.sent, JSON.stringify(opts)).toHaveLength(1);
+    const payload = fm.sent[0] as { embeds: unknown[]; components?: unknown; allowedMentions: unknown };
+    const text = JSON.stringify(payload.embeds);
+    expect(text).toContain(expected);
+    expect(text).toContain("Still need help? Open <#ticket-chan>.");
+    expect(text).not.toContain("below");
+    expect(payload.components).toBeUndefined();
+    expect(payload.allowedMentions).toEqual({ parse: [], users: [] });
   }
 });
 
