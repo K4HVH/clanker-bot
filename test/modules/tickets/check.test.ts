@@ -844,7 +844,7 @@ test("a click on a superseded copy of the question repaints it", async () => {
 const OTHER: User = { id: "u2", username: "other" } as unknown as User;
 
 // The panel button now collects the description first; the gate runs after the docs
-// search (or straight away when the support assistant is off). Both call sites are kept
+// search (or straight away when docs search is off). Both call sites are kept
 // wired: the button opens the modal, and the modal reaches the check.
 test("the panel button asks for the description first, even with the check on", async () => {
   const ctx = gatedContext();
@@ -869,7 +869,7 @@ test("the panel button asks for the description first, even with the check on", 
   expect(seen.replies).toEqual([]);
 });
 
-test("submitting the description starts the check when the support assistant is off", async () => {
+test("submitting the description starts the check when docs search is off", async () => {
   const ctx = gatedContext();
   const { calls, edits } = await routeModal("ticket_modal", "my box will not flash at all when I hold the button", ctx);
   expect(calls).toContain("deferReply");

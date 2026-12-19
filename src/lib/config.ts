@@ -267,7 +267,7 @@ export const REGISTRY: Setting[] = [
   // Off by default.
   { key: K.docsSearchEnabled, category: "docs-search", type: "bool", default: false, label: "Show docs before opening a ticket", description: "After someone describes their problem, search the docs site and show matching answers before the intelligence check and an optional /ask command. Off by default." },
   { key: K.docsSearchUrl, category: "docs-search", type: "text", default: "https://medius.k4tech.net/api/search", label: "Docs search URL", description: "The medius-docs general search endpoint (POST JSON {query, limit, kinds, sections}). The ticket helper and /ask use it." },
-  { key: K.docsSearchResults, category: "docs-search", type: "int", min: 1, max: 5, default: 3, label: "Docs to show", description: "How many matching docs or Help answers the support message shows before the ticket check." },
+  { key: K.docsSearchResults, category: "docs-search", type: "int", min: 1, max: 5, default: 3, label: "Docs to show", description: "How many matching docs or Help answers the docs screen shows before the ticket check." },
   // Memes: @-mention moderation ("@bot ban @user"). Runs the real mod pipeline for people who
   // hold the permission; snarks at those who don't. All replies pull a random line from the lists
   // (blank = built-in defaults). Placeholders: {mod}, {target}, {action}.

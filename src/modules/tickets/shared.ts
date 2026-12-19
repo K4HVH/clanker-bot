@@ -16,7 +16,7 @@ import { CONFIG_KEYS } from "../../lib/config";
 
 export const SUBJECT_MAX = 300;
 
-// What the support helper learned before the ticket was opened: docs already shown (so
+// What the docs helper learned before the ticket was opened: docs already shown (so
 // staff don't repeat them, and the transcript keeps them).
 export interface TicketContext {
   docs?: { title: string; url: string }[];
