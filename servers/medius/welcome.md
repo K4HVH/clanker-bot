@@ -1,4 +1,4 @@
-# [Medius](https://medius.k4tech.net)
+# Medius
 Free replacement firmware for the MAKCU.
 
 - [Start here](https://medius.k4tech.net/guide)
@@ -10,4 +10,4 @@ Free replacement firmware for the MAKCU.
 - [Native API](https://medius.k4tech.net/native)
 - [Comparison](https://medius.k4tech.net/comparison)
 
-Support is through tickets: {#ticket}
+Search the docs first, or open a ticket for anything the docs don't answer.

@@ -1,6 +1,11 @@
-import { InteractionContextType, SlashCommandBuilder } from "discord.js";
+import { ApplicationCommandType, ContextMenuCommandBuilder, InteractionContextType, SlashCommandBuilder } from "discord.js";
 import type { BotModule, SlashCommand } from "../../core/module";
-import { runAsk } from "../tickets/support-flow";
+import {
+  docsSearchComponents,
+  runAsk,
+  runContextSearch,
+  supportListeners,
+} from "../tickets/support-flow";
 
 const askCommand: SlashCommand = {
   data: new SlashCommandBuilder()
@@ -18,7 +23,18 @@ const askCommand: SlashCommand = {
   execute: runAsk,
 };
 
+const searchContext = {
+  data: new ContextMenuCommandBuilder()
+    .setName("Search docs")
+    .setType(ApplicationCommandType.Message)
+    .setContexts(InteractionContextType.Guild),
+  execute: runContextSearch,
+};
+
 export const supportModule: BotModule = {
   name: "support",
   commands: [askCommand],
+  contextCommands: [searchContext],
+  components: docsSearchComponents,
+  listeners: supportListeners,
 };

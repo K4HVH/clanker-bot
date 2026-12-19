@@ -152,6 +152,12 @@ export interface AutoModSpec {
   exemptChannels?: string[];
 }
 
+export type PostButtonAction = "docs_search" | "ticket_open";
+export type PostButtonStyle = "primary" | "secondary" | "success" | "danger";
+export type PostButtonSpec =
+  | { label: string; action: PostButtonAction; style?: PostButtonStyle }
+  | { label: string; url: string };
+
 export interface PostSpec {
   key: string;
   channel: string;
@@ -160,6 +166,7 @@ export interface PostSpec {
   title?: string; // a forum post's title: the post is a thread
   pin?: boolean; // pin the forum post
   menu?: string; // a role menu's key: its select menus follow the text
+  buttons?: PostButtonSpec[]; // action or link buttons on the post's last chunk (up to 5)
   embed?: true | { color: number }; // the file as embeds, in the colour given or none
 }
 
@@ -382,6 +389,39 @@ export function validateSpec(spec: ServerSpec): string[] {
     if (post.title !== undefined && post.title.length > 100) errors.push(`post "${post.key}": title is longer than 100 characters`);
     if (post.menu !== undefined && !menuKeys.has(post.menu)) errors.push(`post "${post.key}": unknown menu "${post.menu}"`);
     if (post.embed !== undefined && post.panel !== undefined) errors.push(`post "${post.key}": a panel takes no embed`);
+    if (post.buttons !== undefined) {
+      if (post.panel !== undefined) errors.push(`post "${post.key}": a panel takes no buttons`);
+      const menuQuestions = post.menu ? (spec.menus?.find((m) => m.key === post.menu)?.questions.length ?? 0) : 0;
+      if (menuQuestions + 1 > 5) errors.push(`post "${post.key}": menus and buttons need at most 5 action rows`);
+      if (!Array.isArray(post.buttons) || post.buttons.length === 0 || post.buttons.length > 5) {
+        errors.push(`post "${post.key}": buttons needs 1 to 5 entries`);
+      } else {
+        for (const b of post.buttons) {
+          if (typeof b?.label !== "string" || b.label.trim() === "" || b.label.length > 80) {
+            errors.push(`post "${post.key}": a button label must be 1 to 80 characters`);
+          }
+          const hasUrl = typeof (b as { url?: unknown })?.url === "string";
+          const hasAction = typeof (b as { action?: unknown })?.action === "string";
+          if (hasUrl === hasAction) {
+            errors.push(`post "${post.key}": a button needs exactly one of action or url`);
+          } else if (hasUrl) {
+            try {
+              const u = new URL((b as { url: string }).url);
+              if (u.protocol !== "https:" && u.protocol !== "http:") errors.push(`post "${post.key}": a button url must be http or https`);
+            } catch {
+              errors.push(`post "${post.key}": a button url is invalid`);
+            }
+          } else {
+            const action = (b as { action: string }).action;
+            if (action !== "docs_search" && action !== "ticket_open") errors.push(`post "${post.key}": unknown button action "${action}"`);
+            const style = (b as { style?: string }).style;
+            if (style !== undefined && !["primary", "secondary", "success", "danger"].includes(style)) {
+              errors.push(`post "${post.key}": unknown button style "${style}"`);
+            }
+          }
+        }
+      }
+    }
     if (typeof post.embed === "object" && !(Number.isInteger(post.embed.color) && post.embed.color >= 0 && post.embed.color <= 0xffffff)) {
       errors.push(`post "${post.key}": embed colour must be a 24-bit colour such as 0x0080ff`);
     }

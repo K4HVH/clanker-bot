@@ -1,4 +1,4 @@
-import type { MenuSpec } from "./spec";
+import type { MenuSpec, PostButtonSpec } from "./spec";
 
 // A bot-owned post is a Markdown file; Discord caps a message at 2000 characters. The file is cut
 // at its "## " headings and the sections packed into as few messages as fit, so an edit to one
@@ -104,4 +104,21 @@ export function parsePosted(value: string): { channel: string; message: string; 
   const [where, forum] = value.split("@");
   const [channel, message] = where!.split("/");
   return { channel: channel!, message: message!, ...(forum !== undefined ? { forum } : {}) };
+}
+
+const BUTTON_STYLE: Record<string, number> = { primary: 1, secondary: 2, success: 3, danger: 4 };
+const ACTION_ID: Record<string, string> = { docs_search: "docs_search", ticket_open: "ticket_open" };
+
+// A post's buttons as one action row: action buttons carry a known custom id, link buttons carry a URL.
+export function postButtonComponents(buttons: PostButtonSpec[]): unknown[] {
+  return [
+    {
+      type: 1,
+      components: buttons.map((b) =>
+        "url" in b
+          ? { type: 2, style: 5, label: b.label, url: b.url }
+          : { type: 2, style: BUTTON_STYLE[b.style ?? "primary"] ?? 1, label: b.label, custom_id: ACTION_ID[b.action] ?? b.action },
+      ),
+    },
+  ];
 }

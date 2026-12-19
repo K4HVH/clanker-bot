@@ -76,11 +76,10 @@ export const CONFIG_KEYS = {
   ticketCheckExemptStaff: "ticket_check_exempt_staff",
   ticketCheckFailText: "ticket_check_fail_text",
   ticketCheckLogFailures: "ticket_check_log_failures",
-  // Support assistant: docs lookup before a ticket, and the Jev decision server.
-  supportAssistEnabled: "support_assist_enabled",
-  supportSearchUrl: "support_search_url",
-  supportJevUrl: "support_jev_url",
-  supportAnswerCount: "support_answer_count",
+  // Docs search: the general site search endpoint used before a ticket and by /ask.
+  docsSearchEnabled: "docs_search_enabled",
+  docsSearchUrl: "docs_search_url",
+  docsSearchResults: "docs_search_results",
   logMessageEvents: "log_message_events",
   logMemberEvents: "log_member_events",
   logModActions: "log_mod_actions",
@@ -172,7 +171,7 @@ export const CATEGORIES: Category[] = [
   { id: "tickets", label: "Tickets", accentColor: 0x3498db },
   { id: "ticket-check", label: "Ticket Check", accentColor: 0x2980b9 },
   { id: "ticket-check-results", label: "Ticket Check Results", accentColor: 0x2980b9 },
-  { id: "support", label: "Support Assistant", accentColor: 0x0080ff },
+  { id: "docs-search", label: "Docs Search", accentColor: 0x0080ff },
   { id: "memes", label: "Memes", accentColor: 0xe67e22 },
   { id: "honeypot", label: "Honeypot", accentColor: 0xf1c40f },
   { id: "privacy", label: "Privacy", accentColor: 0x95a5a6 },
@@ -264,12 +263,11 @@ export const REGISTRY: Setting[] = [
   { key: K.ticketCheckExemptStaff, category: "ticket-check", type: "bool", default: true, label: "Exempt staff", description: "Let Manage Server holders and the ticket staff role skip the check. A ticket staff opens for someone else with /ticket open for: is never gated either way." },
   { key: K.ticketCheckFailText, category: "ticket-check-results", type: "text", default: "Ask in the public help channels instead: more people see a question there, and an answer usually comes back sooner.", label: "Failure text", description: "Shown when someone doesn't pass, under the score. Point them at whichever channel you want them asking in; the bot supplies the verdict and the retry time around it." },
   { key: K.ticketCheckLogFailures, category: "ticket-check-results", type: "bool", default: true, label: "Log failures to the mod log", description: "Post who failed, what they answered, and when their cooldown lifts. Turn off if it gets noisy: the check keeps working either way." },
-  // Support assistant: answer from the docs site before a ticket, guided by the Jev
-  // decision server when one is configured. Off by default.
-  { key: K.supportAssistEnabled, category: "support", type: "bool", default: false, label: "Show docs before opening a ticket", description: "After someone describes their problem, search the docs site and show matching answers before the intelligence check and an optional /ask command. Off by default." },
-  { key: K.supportSearchUrl, category: "support", type: "text", default: "https://medius.k4tech.net/api/support/search", label: "Docs search URL", description: "The medius-docs support search endpoint (POST JSON {query, limit}). The ticket helper and /ask use it." },
-  { key: K.supportJevUrl, category: "support", type: "text", default: "", label: "Jev decision server URL", description: "Base URL of the jevos decision server (for example https://jev.k4tech.net or http://127.0.0.1:8017). It classifies the area and whether docs answer or a person is needed. Blank skips Jev.", placeholder: "https://jev.k4tech.net" },
-  { key: K.supportAnswerCount, category: "support", type: "int", min: 1, max: 5, default: 3, label: "Docs to show", description: "How many matching docs or Help answers the support message shows before the ticket check." },
+  // Docs search: answer from the site's general search before a ticket and from /ask.
+  // Off by default.
+  { key: K.docsSearchEnabled, category: "docs-search", type: "bool", default: false, label: "Show docs before opening a ticket", description: "After someone describes their problem, search the docs site and show matching answers before the intelligence check and an optional /ask command. Off by default." },
+  { key: K.docsSearchUrl, category: "docs-search", type: "text", default: "https://medius.k4tech.net/api/search", label: "Docs search URL", description: "The medius-docs general search endpoint (POST JSON {query, limit, kinds, sections}). The ticket helper and /ask use it." },
+  { key: K.docsSearchResults, category: "docs-search", type: "int", min: 1, max: 5, default: 3, label: "Docs to show", description: "How many matching docs or Help answers the support message shows before the ticket check." },
   // Memes: @-mention moderation ("@bot ban @user"). Runs the real mod pipeline for people who
   // hold the permission; snarks at those who don't. All replies pull a random line from the lists
   // (blank = built-in defaults). Placeholders: {mod}, {target}, {action}.
@@ -346,6 +344,10 @@ const CONFIG_DROPS = [
   "antiscam_scan_attachment_names",
   "automod_ban_delete_hours",
   "honeypot_delete_hours",
+  "support_assist_enabled",
+  "support_search_url",
+  "support_jev_url",
+  "support_answer_count",
 ];
 
 // Settings that used to be free-text lists of IDs and are now picked from a menu. Their
@@ -365,6 +367,7 @@ export function migrateConfig(db: BotDatabase): void {
       db.query("DELETE FROM guild_config WHERE key = ?").run(oldKey);
     }
     for (const key of CONFIG_DROPS) db.query("DELETE FROM guild_config WHERE key = ?").run(key);
+    db.query("DELETE FROM support_stats WHERE metric IN ('area', 'jev_escalate')").run();
 
     for (const key of ROLE_LIST_KEYS) {
       for (const row of many<{ guildId: string; value: string }>(

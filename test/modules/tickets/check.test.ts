@@ -475,7 +475,7 @@ test("a failed check explains each missed answer and shows the docs already trie
   const gate = await gateTicket(ctx, guild, USER, {
     kind: "command",
     subject: "my thing is broken",
-    context: { docs: [{ title: "Logitech 125 Hz", url: docUrl }], area: "device" },
+    context: { docs: [{ title: "Logitech 125 Hz", url: docUrl }] },
   });
   if (gate.kind !== "stop") throw new Error("expected a challenge");
   const token = tokenOf(gate.reply);

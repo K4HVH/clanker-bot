@@ -20,7 +20,7 @@ import {
   prepass,
   VERIFICATION,
 } from "./plan";
-import { isPanel, panelMessage } from "../lib/panels";
+import { isPanel, panelHash, panelMessage } from "../lib/panels";
 import { describeOp } from "./render";
 import type { ServerSpec, SettingValue } from "./spec";
 import { dropState, loadState, putState, type State, stateKey } from "./state";
@@ -583,6 +583,7 @@ class Runner {
           this.put("post", `${op.key}#${op.index}`, `${channelId}/${m.id}${forum}`);
         }
         if (op.menuHash) this.put("post", `${op.key}#menu`, op.menuHash);
+        if (op.panel) this.put("post", `${op.key}#menu`, panelHash(op.panel.kind, op.panel.text));
         return;
       }
       case "post.edit": {
@@ -598,7 +599,8 @@ class Runner {
               ...(components ? { components } : {}),
             };
         await api.patch(`/channels/${at.channel}/messages/${at.message}`, body, reason);
-        if (op.menuHash) this.put("post", `${op.key}#menu`, op.menuHash);
+        if (op.panel) this.put("post", `${op.key}#menu`, panelHash(op.panel.kind, op.panel.text));
+        else if (op.menuHash) this.put("post", `${op.key}#menu`, op.menuHash);
         else if (op.clearMenu) this.drop("post", `${op.key}#menu`);
         return;
       }

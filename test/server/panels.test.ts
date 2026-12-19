@@ -69,7 +69,7 @@ test("a panel drawn before the bot's colour is recoloured in place, found in its
   const old = f.addMessage(ticket.id, "", f.botId, plain as never);
   const e = env(spec(), f);
   const plan = await planFor(e, false);
-  expect(plan.ops).toContainEqual(expect.objectContaining({ t: "post.edit", key: "ticket-panel", panel: { kind: "ticket", text: DEFAULT_TICKET, recolor: true } }));
+  expect(plan.ops).toContainEqual(expect.objectContaining({ t: "post.edit", key: "ticket-panel", panel: { kind: "ticket", text: DEFAULT_TICKET, recolor: true, buttons: true } }));
   expect(renderPlan(plan, spec())).toContain("ticket-panel: the ticket panel's colour");
   await applyPlan(e, plan);
   expect(panelsIn(f, "ticket")).toEqual([expect.objectContaining({ id: old.id, embeds: panelMessage("ticket", DEFAULT_TICKET).embeds })]);

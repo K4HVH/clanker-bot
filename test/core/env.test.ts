@@ -25,9 +25,3 @@ test("throws when a required variable is missing", () => {
 test("rejects an invalid log level", () => {
   expect(() => loadEnv({ ...base, LOG_LEVEL: "loud" })).toThrow(/LOG_LEVEL/);
 });
-
-test("loads an optional JEV_API_KEY only when set", () => {
-  expect(loadEnv(base).jevApiKey).toBeUndefined();
-  expect(loadEnv({ ...base, JEV_API_KEY: "  sekret  " }).jevApiKey).toBe("sekret");
-  expect(loadEnv({ ...base, JEV_API_KEY: "   " }).jevApiKey).toBeUndefined();
-});

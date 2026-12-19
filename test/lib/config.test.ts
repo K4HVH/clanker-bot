@@ -21,6 +21,13 @@ test("migrateConfig renames old keys, drops removed ones, and is idempotent", ()
   cfg.set("g", "antiscam_blocklist_action", "ban");
   cfg.set("g", "antiscam_spray_purge", true); // removed key
   cfg.set("g", "honeypot_delete_hours", 12); // removed key
+  cfg.set("g", "support_assist_enabled", true); // removed
+  cfg.set("g", "support_search_url", "https://old.test/api/support/search");
+  cfg.set("g", "support_jev_url", "https://jev.k4tech.net");
+  cfg.set("g", "support_answer_count", 3);
+  db.query("INSERT INTO support_stats (guild_id, metric, key, count) VALUES (?, ?, ?, ?)").run("g", "area", "device", 2);
+  db.query("INSERT INTO support_stats (guild_id, metric, key, count) VALUES (?, ?, ?, ?)").run("g", "jev_escalate", "", 1);
+  db.query("INSERT INTO support_stats (guild_id, metric, key, count) VALUES (?, ?, ?, ?)").run("g", "ask", "", 4);
 
   migrateConfig(db);
   expect(cfg.get<number>("g", "timeout_minutes")).toBe(30);
@@ -31,6 +38,11 @@ test("migrateConfig renames old keys, drops removed ones, and is idempotent", ()
   expect(cfg.get<string>("g", "antiscam_blocklist_action")).toBeUndefined();
   expect(cfg.get<boolean>("g", "antiscam_spray_purge")).toBeUndefined();
   expect(cfg.get<number>("g", "honeypot_delete_hours")).toBeUndefined();
+  expect(cfg.get<boolean>("g", "support_assist_enabled")).toBeUndefined();
+  expect(cfg.get<string>("g", "support_search_url")).toBeUndefined();
+  expect(cfg.get<string>("g", "support_jev_url")).toBeUndefined();
+  expect(cfg.get<number>("g", "support_answer_count")).toBeUndefined();
+  expect(db.query("SELECT metric FROM support_stats WHERE guild_id = 'g'").all()).toEqual([{ metric: "ask" }]);
 
   migrateConfig(db); // idempotent
   expect(cfg.get<number>("g", "timeout_minutes")).toBe(30);

@@ -247,14 +247,14 @@ async function submitDescription(
   subject: string,
   edit: { editReply: EditReply },
 ): Promise<void> {
-  if (!ctx.config.getEffective<boolean>(guild.id, CONFIG_KEYS.supportAssistEnabled)) {
+  if (!ctx.config.getEffective<boolean>(guild.id, CONFIG_KEYS.docsSearchEnabled)) {
     await gateOrOpen(ctx, guild, user, subject, undefined, edit);
     return;
   }
   const result = await lookUpSupport(ctx, guild.id, subject);
-  bumpSupportStat(ctx.db, guild.id, "ticket_prompt", result.decision?.area ?? "unknown");
+  bumpSupportStat(ctx.db, guild.id, "ticket_prompt", "");
   if (result.docs === null) {
-    await gateOrOpen(ctx, guild, user, subject, { area: result.decision?.area }, edit);
+    await gateOrOpen(ctx, guild, user, subject, undefined, edit);
     return;
   }
   const session = createPendingSupport({
@@ -264,7 +264,7 @@ async function submitDescription(
     docs: result.docs,
     helpUrl: result.helpUrl,
     searchFailed: false,
-    area: result.decision?.area,
+    source: "ephemeral",
   });
   await edit.editReply(renderSupportMessage(session, "ticket"));
 }
@@ -380,7 +380,7 @@ const openSub: Subcommand = {
         return;
       }
       await interaction.deferReply({ flags: MessageFlags.Ephemeral });
-      if (ctx.config.getEffective<boolean>(guild.id, CONFIG_KEYS.supportAssistEnabled)) {
+      if (ctx.config.getEffective<boolean>(guild.id, CONFIG_KEYS.docsSearchEnabled)) {
         await submitDescription(ctx, guild, opener, subject, interaction);
         return;
       }

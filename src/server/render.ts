@@ -147,12 +147,20 @@ export function describer(spec: ServerSpec): (op: Op) => [string, string] {
       case "post.create": {
         if (op.panel) return ["Posts", `+ the ${op.panel.kind} panel in ${channel(op.channel)}: "${op.panel.text}"`];
         const what = op.thread ? `forum post "${op.thread.title}"${op.thread.pin ? ", pinned" : ""}` : `${op.key}, part ${op.index + 1}`;
-        const menu = op.components ? ", with its role menu" : "";
-        return ["Posts", `+ ${what} (${size(op)}) in ${channel(op.channel)}${menu}`];
+        const extras = [
+          op.menuQuestions ? `its role menu (${op.menuQuestions} ${op.menuQuestions === 1 ? "row" : "rows"})` : "",
+          op.buttonCount ? `${op.buttonCount} ${op.buttonCount === 1 ? "button" : "buttons"}` : "",
+        ].filter(Boolean);
+        const components = extras.length ? `, with ${extras.join(" and ")}` : "";
+        return ["Posts", `+ ${what} (${size(op)}) in ${channel(op.channel)}${components}`];
       }
       case "post.edit":
-        if (op.panel) return ["Posts", op.panel.recolor ? `${op.key}: the ${op.panel.kind} panel's colour` : `${op.key}: the ${op.panel.kind} panel's text -> "${op.panel.text}"`];
-        return ["Posts", `${op.key}, part ${op.index + 1}: edited (${size(op)})${op.components ? ", role menu updated" : op.clearMenu ? ", role menu removed" : ""}`];
+        if (op.panel) {
+          const bits = [op.panel.recolor ? "colour" : "", op.panel.buttons ? "buttons" : ""].filter(Boolean);
+          if (bits.length) return ["Posts", `${op.key}: the ${op.panel.kind} panel's ${bits.join(" and ")}`];
+          return ["Posts", `${op.key}: the ${op.panel.kind} panel's text -> "${op.panel.text}"`];
+        }
+        return ["Posts", `${op.key}, part ${op.index + 1}: edited (${size(op)})${op.components ? ", components updated" : op.clearMenu ? ", components removed" : ""}`];
       case "post.title":
         return ["Posts", `${op.key}: title "${op.title}"${op.pin ? ", pinned" : ", not pinned"}`];
       case "post.delete":

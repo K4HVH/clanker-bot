@@ -1,7 +1,7 @@
 import { type BotDatabase, many, run } from "../db/index";
 
-// Aggregate counters for the support assistant. Keys are doc paths, areas or an empty
-// string for totals; nothing here names a member.
+// Aggregate counters for the docs-search helper. Keys are doc paths or an empty string
+// for totals; nothing here names a member.
 
 export function bumpSupportStat(db: BotDatabase, guildId: string, metric: string, key = ""): void {
   run(

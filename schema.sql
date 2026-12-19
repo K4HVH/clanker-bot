@@ -96,7 +96,7 @@ CREATE TABLE IF NOT EXISTS ticket_check_family_stats (
   PRIMARY KEY (guild_id, generator_id)
 ) WITHOUT ROWID;
 
--- Counters for the support assistant (docs looked up, solved, continued, areas, errors).
+-- Counters for the docs-search helper (lookups, solved, continued, search errors).
 -- Aggregate only: no member identity or message text is stored.
 CREATE TABLE IF NOT EXISTS support_stats (
   guild_id TEXT    NOT NULL,

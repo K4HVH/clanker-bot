@@ -7,8 +7,6 @@ export interface Env {
   databasePath: string;
   logLevel: LogLevel;
   schedulerPollIntervalMs: number;
-  // Optional bearer token for the jevos decision server.
-  jevApiKey?: string;
 }
 
 const LEVELS: readonly LogLevel[] = ["debug", "info", "warn", "error"];
@@ -40,6 +38,5 @@ export function loadEnv(source: Record<string, string | undefined>): Env {
     databasePath: source.DATABASE_PATH ?? "./data/clanker.sqlite",
     logLevel: level as LogLevel,
     schedulerPollIntervalMs,
-    ...(source.JEV_API_KEY?.trim() ? { jevApiKey: source.JEV_API_KEY.trim() } : {}),
   };
 }

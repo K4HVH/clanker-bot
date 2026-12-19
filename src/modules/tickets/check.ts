@@ -52,7 +52,7 @@ export function readPolicy(ctx: AppContext, guildId: string): CheckPolicy {
 // ── Sessions ────────────────────────────────────────────────────────────────
 
 // What to do once the member passes: the description is already in hand, with the docs
-// shown before the check and the Jev area when known.
+// shown before the check.
 export type Continuation = { kind: "command"; subject: string; context?: TicketContext };
 
 export interface Session {

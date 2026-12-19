@@ -2,10 +2,10 @@ import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { REGISTRY_BY_KEY } from "../lib/config";
-import { type PanelKind, PANELS, panelText } from "../lib/panels";
+import { type PanelKind, PANELS, panelHash, panelText } from "../lib/panels";
 import { after, copyable, type History } from "./history";
 import type { Live, LiveChannel, LiveOverwrite, LiveRole, LiveRule } from "./live";
-import { type PostEmbed, embedKey, embedPost, menuComponents, parsePosted, splitPost } from "./posts";
+import { type PostEmbed, embedKey, embedPost, menuComponents, parsePosted, postButtonComponents, splitPost } from "./posts";
 import { type AllowDeny, keepUnnamed, permissionDiff, toBits, widens } from "./permissions";
 import {
   type CategorySpec,
@@ -121,8 +121,10 @@ export type Op =
       content: string;
       embed?: PostEmbed; // the chunk as an embed, its text empty
       thread?: { title: string; pin: boolean }; // a forum post's first chunk starts its thread
-      components?: unknown[]; // a role menu, on the last chunk
+      components?: unknown[]; // role menus and buttons, on the last chunk
       menuHash?: string;
+      menuQuestions?: number; // role menu rows, for the plan summary
+      buttonCount?: number; // buttons in the last row, for the plan summary
       panel?: { kind: PanelKind; text: string };
     }
   | {
@@ -135,7 +137,7 @@ export type Op =
       components?: unknown[];
       menuHash?: string;
       clearMenu?: boolean;
-      panel?: { kind: PanelKind; text: string; recolor?: boolean }; // recolor: only the colour changed
+      panel?: { kind: PanelKind; text: string; recolor?: boolean; buttons?: boolean }; // recolor: only the colour changed
     }
   | { t: "post.title"; key: string; title: string; pin: boolean }
   | { t: "post.delete"; key: string; index: number }
@@ -1138,8 +1140,13 @@ class Planner {
         : splitPost(file).map((text) => ({ content: fill(text) }));
       const last = chunks.length - 1;
       const menu = post.menu ? spec.menus?.find((m) => m.key === post.menu) : undefined;
-      const components = menu ? menuComponents(menu) : undefined;
+      const menuRows = menu ? menuComponents(menu) : [];
+      const parts = [...menuRows, ...(post.buttons?.length ? postButtonComponents(post.buttons) : [])];
+      const components = parts.length ? parts : undefined;
       const menuHash = components ? createHash("sha256").update(JSON.stringify(components)).digest("hex") : undefined;
+      const componentSummary = components
+        ? { ...(menuRows.length ? { menuQuestions: menuRows.length } : {}), ...(post.buttons?.length ? { buttonCount: post.buttons.length } : {}) }
+        : {};
       const postedMenu = state.get(stateKey("post", `${post.key}#menu`));
       const posted = (i: number) => {
         const v = state.get(stateKey("post", `${post.key}#${i}`));
@@ -1154,7 +1161,7 @@ class Planner {
         const liveEmbed = at ? (this.live.postEmbeds.get(at.message) ?? null) : null;
         const threadGone = forum && i === 0 && at !== undefined && this.live.threads.get(at.channel) == null;
         const moved = at !== undefined && (at.forum ?? at.channel) !== channelId;
-        const withMenu = i === last ? { ...(components ? { components, menuHash } : {}) } : {};
+        const withMenu = i === last ? { ...(components ? { components, menuHash, ...componentSummary } : {}) } : {};
         if (recreate || at === undefined || liveContent == null || moved || threadGone) {
           if (at !== undefined && liveContent != null) this.ops.push({ t: "post.delete", key: post.key, index: i });
           const thread = forum && i === 0 ? { thread: { title: post.title ?? post.key, pin: post.pin ?? false } } : {};
@@ -1192,9 +1199,25 @@ class Planner {
     const setting = PANELS[kind].setting;
     const text = panelText(kind, this.input.spec.bot[setting], this.input.settings[setting]);
     const color = PANELS[kind].color ?? null;
+    const hash = panelHash(kind, text);
+    const postedHash = this.input.state.get(stateKey("post", `${key}#menu`));
     const edit = (liveText: string | null | undefined, liveColor: number | null | undefined) => {
-      if (liveText !== text) this.ops.push({ t: "post.edit", key, index: 0, content: "", panel: { kind, text } });
-      else if ((liveColor ?? null) !== color) this.ops.push({ t: "post.edit", key, index: 0, content: "", panel: { kind, text, recolor: true } });
+      const textChanged = liveText !== text;
+      const colorChanged = (liveColor ?? null) !== color;
+      const buttonsChanged = hash !== (postedHash ?? null);
+      if (!textChanged && !colorChanged && !buttonsChanged) return;
+      this.ops.push({
+        t: "post.edit",
+        key,
+        index: 0,
+        content: "",
+        panel: {
+          kind,
+          text,
+          ...(!textChanged && colorChanged ? { recolor: true } : {}),
+          ...(!textChanged && buttonsChanged ? { buttons: true } : {}),
+        },
+      });
     };
     const panel = { kind, text };
     const stored = this.input.state.get(stateKey("post", `${key}#0`));

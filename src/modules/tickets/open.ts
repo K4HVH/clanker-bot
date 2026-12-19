@@ -177,7 +177,6 @@ export async function openTicketFlow(
       { name: "Channel", value: `<#${channel.id}> (\`${channel.name}\`)` },
       { name: "Subject", value: subjectLine(subject) },
     );
-    if (context?.area) logEmbed.addFields({ name: "Area", value: context.area });
     if (context?.docs?.length) {
       logEmbed.addFields({ name: "Docs shown", value: clip(docsField(context.docs), 1024) });
     }

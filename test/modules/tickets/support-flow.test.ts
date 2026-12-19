@@ -1,11 +1,19 @@
 import { expect, test } from "bun:test";
-import type { ButtonInteraction, ChatInputCommandInteraction, Guild, ModalSubmitInteraction } from "discord.js";
+import type {
+  ButtonInteraction,
+  ChatInputCommandInteraction,
+  Guild,
+  Message,
+  MessageContextMenuCommandInteraction,
+  ModalSubmitInteraction,
+} from "discord.js";
 import { ComponentRouter } from "../../../src/core/component-router";
 import type { AppContext } from "../../../src/core/context";
+import { recordCheckFail } from "../../../src/db/ticket-check";
 import { countOpenTicketsByUser } from "../../../src/db/tickets";
 import { getSupportStats } from "../../../src/db/support";
 import { CONFIG_KEYS } from "../../../src/lib/config";
-import { recordCheckFail } from "../../../src/db/ticket-check";
+import type { SearchDoc } from "../../../src/lib/docs-search";
 import { supportModule } from "../../../src/modules/support";
 import { ticketsModule } from "../../../src/modules/tickets";
 import { getSession, sessionFor } from "../../../src/modules/tickets/check";
@@ -14,35 +22,83 @@ import {
   forgetSupportSessions,
   getPendingSupport,
   renderSupportMessage,
+  runContextSearch,
+  sweepSupportSessions,
 } from "../../../src/modules/tickets/support-flow";
 import { silentContext } from "../../helpers/fakes";
 
 const GUILD_ID = "g1";
+const BOT_ID = "123456789012345678";
 const USER = { id: "u1", username: "alex" };
+const HELPER = { id: "h1", username: "helper" };
+const ASKER = { id: "a1", username: "asker" };
 
-const DOCS = [
-  {
-    path: "/guide/help#logitech",
-    title: "My Logitech mouse feels delayed, or runs at 125 Hz",
-    section: "Guide",
-    kind: "help" as const,
-    text: "Connect the box on the dashboard. Press Force 1000 Hz.",
-    url: "https://medius.k4tech.net/guide/help#logitech",
-  },
-  {
-    path: "/dashboard/flash",
-    title: "Flash",
-    section: "Dashboard",
-    kind: "page" as const,
-    text: "Choose a release and flash both chips over USB2.",
-    url: "https://medius.k4tech.net/dashboard/flash",
-  },
-];
+const HELPDOC: SearchDoc = {
+  path: "/guide/help#logitech",
+  title: "My Logitech mouse feels delayed, or runs at 125 Hz",
+  kind: "help",
+  section: "Guide",
+  crumb: "Help",
+  caption: null,
+  text: "Connect the box on the dashboard. Press Force 1000 Hz.\nOptions",
+  snippet: "Connect the box on the dashboard.",
+  url: "https://medius.k4tech.net/guide/help#logitech",
+};
+const PAGEDOC: SearchDoc = {
+  path: "/dashboard/flash",
+  title: "Flash",
+  kind: "docs",
+  section: "Dashboard",
+  crumb: "Flash",
+  caption: null,
+  text: "Choose a release and flash both chips over USB2.",
+  snippet: "Choose a release and flash both chips over USB2.",
+  url: "https://medius.k4tech.net/dashboard/flash",
+};
+const DOCS = [HELPDOC, PAGEDOC];
 
-function makeGuild() {
+interface Channel {
+  id: string;
+  name: string;
+  isTextBased: () => boolean;
+  permissionsFor: () => { has: () => boolean };
+  send: (payload: unknown) => Promise<{ id: string }>;
+  messages: { fetch: (id: string) => Promise<unknown> };
+  edit: (payload: unknown) => Promise<void>;
+}
+
+function makeGuild(opts: { canSend?: boolean } = {}) {
   const channelMessages: { channel: string; payload: unknown }[] = [];
   const logMessages: unknown[] = [];
+  const messageEdits: unknown[] = [];
+  const channels = new Map<string, Channel>();
   let next = 1;
+  const makeChannel = (id: string, name: string): Channel => {
+    const c: Channel & { setName: (n: string) => Promise<void>; delete: () => Promise<void> } = {
+      setName: async () => {},
+      delete: async () => {},
+      id,
+      name,
+      isTextBased: () => true,
+      permissionsFor: () => ({ has: () => opts.canSend ?? true }),
+      send: async (payload) => {
+        channelMessages.push({ channel: id, payload });
+        return { id: `m${next++}` };
+      },
+      messages: {
+        fetch: async (mid) => ({
+          id: mid,
+          author: { id: ASKER.id, username: ASKER.username, bot: false },
+          content: "my logitech mouse runs at 125hz after the update today",
+          channelId: id,
+        }),
+      },
+      edit: async (payload) => void messageEdits.push(payload),
+    };
+    channels.set(id, c);
+    return c;
+  };
+  makeChannel("general", "general");
   const guild = {
     id: GUILD_ID,
     name: "Medius",
@@ -51,80 +107,63 @@ function makeGuild() {
       me: { id: "bot" },
       fetch: async (id: string) => ({
         id,
+        user: { id, username: id === ASKER.id ? ASKER.username : id, bot: id === "bot" || id === BOT_ID },
         permissions: { has: () => false },
         roles: { cache: new Map() },
       }),
     },
-    client: { user: { id: "bot" } },
+    client: {
+      user: { id: "bot" },
+      users: { fetch: async (id: string) => ({ id, username: id, bot: false }) },
+    },
     channels: {
-      create: async (opts: { name: string }) => {
-        const id = `chan-${next++}`;
-        const channel = {
+      create: async (o: { name: string }) => makeChannel(`chan-${next++}`, o.name),
+      fetch: async (id: string) => {
+        if (channels.has(id)) return channels.get(id);
+        return {
           id,
-          name: opts.name,
-          setName: async (n: string) => void (channel.name = n),
-          delete: async () => {},
-          send: async (payload: unknown) => void channelMessages.push({ channel: id, payload }),
+          isTextBased: () => true,
+          send: async (payload: unknown) => void logMessages.push({ id, payload }),
         };
-        return channel;
       },
-      fetch: async (id: string) => ({
-        isTextBased: () => true,
-        send: async (payload: unknown) => void logMessages.push({ id, payload }),
-      }),
+      messages: { fetch: async () => null },
     },
   };
-  return { guild: guild as unknown as Guild, channelMessages, logMessages };
+  return {
+    guild: guild as unknown as Guild,
+    channels,
+    channelMessages,
+    logMessages,
+    messageEdits,
+  };
 }
 
 function jsonResponse(body: unknown, status = 200): Response {
   return new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
 }
 
-interface Fetches {
-  search: unknown[];
-  jev: unknown[];
-}
-
-function stubFetch(opts: {
-  docs?: typeof DOCS;
-  searchStatus?: number;
-  searchThrows?: boolean;
-  jev?: { choice?: string; confidence?: number; needs?: number; docs?: number } | null;
-} = {}): { fetchImpl: typeof fetch; calls: Fetches } {
-  const calls: Fetches = { search: [], jev: [] };
+function stubFetch(opts: { docs?: SearchDoc[]; rows?: unknown[]; searchStatus?: number; searchThrows?: boolean } = {}) {
+  const calls: { url: string; body: unknown }[] = [];
   const fetchImpl = (async (url: string, init: RequestInit) => {
-    const target = String(url);
-    const body = JSON.parse(String(init.body ?? "{}"));
-    if (target.includes("/api/support/search")) {
-      calls.search.push({ url: target, body, method: init.method });
-      if (opts.searchThrows) throw new Error("offline");
-      if (opts.searchStatus && opts.searchStatus !== 200) return new Response("nope", { status: opts.searchStatus });
-      return jsonResponse({ results: opts.docs ?? DOCS, helpUrl: "https://medius.k4tech.net/guide/help" });
-    }
-    if (target.includes("/v1/systemone")) {
-      calls.jev.push({ url: target, body, headers: init.headers });
-      if (opts.jev === null) return new Response("nope", { status: 500 });
-      const j = opts.jev ?? {};
-      const answers: Record<string, unknown> = {
-        area: { type: "choice", choice: j.choice ?? "device", probabilities: {}, confidence: j.confidence ?? 0.92 },
-        needs_human: { type: "noul", noul: j.needs ?? 0.1 },
-      };
-      if (body.questions?.docs_answer) answers.docs_answer = { type: "noul", noul: j.docs ?? 0.85 };
-      return jsonResponse({ model: "jevos-test", answers });
-    }
-    throw new Error(`unexpected fetch ${target}`);
+    calls.push({ url: String(url), body: JSON.parse(String(init.body ?? "{}")) });
+    if (opts.searchThrows) throw new Error("offline");
+    if (opts.searchStatus && opts.searchStatus !== 200) return new Response("nope", { status: opts.searchStatus });
+    return jsonResponse({
+      query: "q",
+      results: opts.rows ?? opts.docs ?? DOCS,
+      helpUrl: "https://medius.k4tech.net/guide/help",
+    });
   }) as unknown as typeof fetch;
   return { fetchImpl, calls };
 }
 
 function supportContext(fetchImpl: typeof fetch, opts: { check?: boolean; questions?: number } = {}): AppContext {
   const ctx = silentContext();
-  ctx.config.set(GUILD_ID, CONFIG_KEYS.supportAssistEnabled, true);
-  ctx.config.set(GUILD_ID, CONFIG_KEYS.supportSearchUrl, "https://docs.test/api/support/search");
-  ctx.config.set(GUILD_ID, CONFIG_KEYS.supportJevUrl, "http://jev.test:8017");
-  ctx.config.set(GUILD_ID, CONFIG_KEYS.supportAnswerCount, 2);
+  ctx.config.set(GUILD_ID, CONFIG_KEYS.docsSearchEnabled, true);
+  ctx.config.set(GUILD_ID, CONFIG_KEYS.docsSearchUrl, "https://docs.test/api/search");
+  ctx.config.set(GUILD_ID, CONFIG_KEYS.docsSearchResults, 2);
   ctx.config.set(GUILD_ID, CONFIG_KEYS.modLogChannelId, "logs");
+  ctx.config.set(GUILD_ID, CONFIG_KEYS.memberLogChannelId, "logs");
   ctx.config.set(GUILD_ID, CONFIG_KEYS.ticketCheckEnabled, opts.check ?? false);
   ctx.config.set(GUILD_ID, CONFIG_KEYS.ticketCheckQuestions, opts.questions ?? 1);
   ctx.config.set(GUILD_ID, CONFIG_KEYS.ticketCheckRequired, opts.questions ?? 1);
@@ -132,13 +171,15 @@ function supportContext(fetchImpl: typeof fetch, opts: { check?: boolean; questi
   return ctx;
 }
 
+const allComponents = () => [...(ticketsModule.components ?? []), ...(supportModule.components ?? [])];
+
 async function runAskCommand(ctx: AppContext, guild: Guild, question = "my logitech mouse runs at 125hz") {
   const replies: unknown[] = [];
   const edits: unknown[] = [];
   const interaction = {
     guild,
     user: USER,
-    options: { getString: (_name: string, _required?: boolean) => question },
+    options: { getString: () => question },
     replied: false,
     deferred: false,
     reply: async (p: unknown) => void replies.push(p),
@@ -150,101 +191,98 @@ async function runAskCommand(ctx: AppContext, guild: Guild, question = "my logit
   return { replies, edits };
 }
 
-function fakeButton(opts: { customId: string; guild: Guild; userId?: string }) {
+function fakeButton(opts: { customId: string; guild: Guild; userId?: string; messageId?: string }) {
   const updates: unknown[] = [];
   const replies: unknown[] = [];
+  const followUps: unknown[] = [];
   const editReplies: unknown[] = [];
+  const messageEdits: unknown[] = [];
   let deferred = false;
   const interaction = {
     customId: opts.customId,
     guild: opts.guild,
-    user: { id: opts.userId ?? USER.id, username: "alex" },
+    user: { id: opts.userId ?? USER.id, username: "user" },
     replied: false,
     deferred: false,
+    message: { id: opts.messageId ?? "msg-1", edit: async (p: unknown) => void messageEdits.push(p) },
     isButton: () => true,
     isModalSubmit: () => false,
     update: async (p: unknown) => void updates.push(p),
     reply: async (p: unknown) => void replies.push(p),
+    followUp: async (p: unknown) => void followUps.push(p),
     deferUpdate: async () => void (deferred = true),
     editReply: async (p: unknown) => void editReplies.push(p),
   };
-  const router = new ComponentRouter(ticketsModule.components ?? [], silentContext());
-  return { interaction, router, updates, replies, editReplies, wasDeferred: () => deferred };
+  return { interaction, updates, replies, followUps, editReplies, messageEdits, wasDeferred: () => deferred };
 }
 
-test("the /ask command is a guild slash command named ask", () => {
-  const data = supportModule.commands![0]!.data.toJSON() as { name: string; options?: { name: string; required?: boolean }[] };
+test("the support module registers /ask, the Search docs context menu and docs search components", () => {
+  const data = supportModule.commands![0]!.data.toJSON() as { name: string };
   expect(data.name).toBe("ask");
-  expect(data.options?.[0]).toMatchObject({ name: "question", required: true });
+  const ctxMenu = supportModule.contextCommands![0]!.data.toJSON() as { name: string; type: number };
+  expect(ctxMenu.name).toBe("Search docs");
+  expect(ctxMenu.type).toBe(3);
+  expect(supportModule.components?.map((c) => c.customId)).toEqual(["docs_search", "docs_search_modal"]);
+  expect(supportModule.listeners?.length).toBe(1);
 });
 
-test("/ask searches the docs and asks Jev, then shows links, answers and both buttons", async () => {
+test("/ask calls the general search API and shows docs, links and buttons", async () => {
   const { fetchImpl, calls } = stubFetch();
   const ctx = supportContext(fetchImpl);
   const { guild } = makeGuild();
   const { edits, replies } = await runAskCommand(ctx, guild);
   expect(replies).toEqual([]);
-  expect(calls.search).toEqual([
-    { url: "https://docs.test/api/support/search", body: { query: "my logitech mouse runs at 125hz", limit: 2 }, method: "POST" },
+  expect(calls).toEqual([
+    {
+      url: "https://docs.test/api/search",
+      body: { query: "my logitech mouse runs at 125hz", limit: 10, kinds: ["help", "docs", "releases", "devices"] },
+    },
   ]);
-  expect(calls.jev).toHaveLength(1);
-  expect((calls.jev[0] as { url: string }).url).toBe("http://jev.test:8017/v1/systemone");
   const shown = JSON.stringify(edits);
   expect(shown).toContain("Docs search");
   expect(shown).toContain("https://medius.k4tech.net/guide/help#logitech");
   expect(shown).toContain("Press Force 1000 Hz.");
   expect(shown).toContain("This solved it");
   expect(shown).toContain("Still need help");
-  expect(getSupportStats(ctx.db, GUILD_ID)).toEqual([
-    { metric: "area", key: "device", count: 1 },
-    { metric: "ask", key: "device", count: 1 },
-  ]);
+  expect(getSupportStats(ctx.db, GUILD_ID)).toEqual([{ metric: "ask", key: "", count: 1 }]);
 });
 
-test("/ask refuses cleanly when the assistant is off and calls nothing", async () => {
+test("/ask refuses cleanly when docs search is off and calls nothing", async () => {
   const { fetchImpl, calls } = stubFetch();
   const ctx = silentContext();
   ctx.fetch = fetchImpl;
   const { guild } = makeGuild();
   const { replies } = await runAskCommand(ctx, guild);
   expect(JSON.stringify(replies)).toContain("isn't enabled");
-  expect(calls.search).toEqual([]);
-  expect(calls.jev).toEqual([]);
+  expect(calls).toEqual([]);
 });
 
-test("/ask still offers a ticket when the docs search is down, and doesn't call Jev", async () => {
-  const { fetchImpl, calls } = stubFetch({ searchThrows: true });
+test("/ask shows search unavailable and offers a ticket when the endpoint is down", async () => {
+  const { fetchImpl } = stubFetch({ searchThrows: true });
   const ctx = supportContext(fetchImpl);
   const { guild } = makeGuild();
   const { edits } = await runAskCommand(ctx, guild);
   expect(JSON.stringify(edits)).toContain("Couldn't search the docs right now");
   expect(JSON.stringify(edits)).toContain("Open a ticket");
   expect(JSON.stringify(edits)).not.toContain("This solved it");
-  expect(calls.jev).toEqual([]);
   expect(getSupportStats(ctx.db, GUILD_ID).some((s) => s.metric === "search_error")).toBe(true);
 });
 
-test("/ask with no docs match shows the Help page and opens a ticket from the button", async () => {
-  const { fetchImpl, calls } = stubFetch({ docs: [] });
+test("/ask skips empty-text entries and shows no match when every entry is empty", async () => {
+  const { fetchImpl } = stubFetch({ docs: [{ ...HELPDOC, text: "", snippet: "" }, PAGEDOC] });
   const ctx = supportContext(fetchImpl);
   const { guild } = makeGuild();
   const { edits } = await runAskCommand(ctx, guild);
-  expect(JSON.stringify(edits)).toContain("No matching answer in the docs");
-  expect(JSON.stringify(edits)).toContain("Open a ticket");
-  expect(JSON.stringify(edits)).not.toContain("This solved it");
-  expect((calls.jev[0] as { body: { questions: Record<string, unknown> } }).body.questions.docs_answer).toBeUndefined();
+  expect(JSON.stringify(edits)).toContain("Choose a release");
+  expect(JSON.stringify(edits)).not.toContain("Logitech");
+  const empty = stubFetch({ docs: [{ ...HELPDOC, text: "", snippet: "" }] });
+  const ctx2 = supportContext(empty.fetchImpl);
+  const res2 = await runAskCommand(ctx2, guild);
+  expect(JSON.stringify(res2.edits)).toContain("No matching answer in the docs");
+  expect(JSON.stringify(res2.edits)).toContain("Open a ticket");
 });
 
-test("Jev failure does not block the docs answer and is counted", async () => {
-  const { fetchImpl } = stubFetch({ jev: null });
-  const ctx = supportContext(fetchImpl);
-  const { guild } = makeGuild();
-  const { edits } = await runAskCommand(ctx, guild);
-  expect(JSON.stringify(edits)).toContain("Press Force 1000 Hz.");
-  expect(getSupportStats(ctx.db, GUILD_ID).some((s) => s.metric === "jev_error")).toBe(true);
-});
-
-test("renderSupportMessage includes up to the docs it is given and the right buttons", () => {
+test("renderSupportMessage shows the answer line for Help docs, not the link labels", () => {
   const session = createPendingSupport({
     guildId: GUILD_ID,
     userId: USER.id,
@@ -252,19 +290,17 @@ test("renderSupportMessage includes up to the docs it is given and the right but
     docs: DOCS,
     helpUrl: "https://medius.k4tech.net/guide/help",
     searchFailed: false,
-    area: "device",
   });
   const msg = renderSupportMessage(session, "ticket");
   const embed = msg.embeds[0]!.toJSON();
   expect(embed.title).toBe("Before opening a ticket");
-  expect(embed.description).toContain("My Logitech mouse feels delayed, or runs at 125 Hz");
   expect(embed.description).toContain("Press Force 1000 Hz.");
-  const json = JSON.stringify(msg.components);
-  expect(json).toContain(`support_solved:${session.token}`);
-  expect(json).toContain(`support_continue:${session.token}`);
+  expect(embed.description).not.toContain("Options");
+  expect(JSON.stringify(msg.components)).toContain(`support_solved:${session.token}`);
+  expect(JSON.stringify(msg.components)).toContain(`support_continue:${session.token}`);
 });
 
-test("solved closes the prompt, counts the doc and opens no ticket", async () => {
+test("ephemeral solved closes the prompt, counts the doc and opens no ticket", async () => {
   const { fetchImpl } = stubFetch();
   const ctx = supportContext(fetchImpl);
   const { guild } = makeGuild();
@@ -277,13 +313,11 @@ test("solved closes the prompt, counts the doc and opens no ticket", async () =>
     searchFailed: false,
   });
   const b = fakeButton({ customId: `support_solved:${session.token}`, guild });
-  const router = new ComponentRouter(ticketsModule.components ?? [], ctx);
+  const router = new ComponentRouter(allComponents(), ctx);
   await router.handle(b.interaction as unknown as ButtonInteraction);
   expect(JSON.stringify(b.updates)).toContain("Sorted");
   expect(getPendingSupport(session.token)?.finished).toBe(true);
-  expect(getSupportStats(ctx.db, GUILD_ID)).toEqual([
-    { metric: "solved", key: "/guide/help#logitech", count: 1 },
-  ]);
+  expect(getSupportStats(ctx.db, GUILD_ID)).toEqual([{ metric: "solved", key: HELPDOC.path, count: 1 }]);
   expect(countOpenTicketsByUser(ctx.db, GUILD_ID, USER.id)).toBe(0);
 });
 
@@ -300,14 +334,14 @@ test("a solved click by another member is refused and leaves the prompt for its 
     searchFailed: false,
   });
   const b = fakeButton({ customId: `support_solved:${session.token}`, guild, userId: "u2" });
-  const router = new ComponentRouter(ticketsModule.components ?? [], ctx);
+  const router = new ComponentRouter(allComponents(), ctx);
   await router.handle(b.interaction as unknown as ButtonInteraction);
   expect(JSON.stringify(b.replies)).toContain("isn't your prompt");
   expect(b.updates).toEqual([]);
   expect(getPendingSupport(session.token)).toBeDefined();
 });
 
-test("Still need help with the check off opens the ticket with the docs shown in it and the mod log", async () => {
+test("Still need help with the check off opens the ticket with docs in the opener and mod-log", async () => {
   const { fetchImpl } = stubFetch();
   const ctx = supportContext(fetchImpl);
   const made = makeGuild();
@@ -318,10 +352,9 @@ test("Still need help with the check off opens the ticket with the docs shown in
     docs: DOCS,
     helpUrl: "https://medius.k4tech.net/guide/help",
     searchFailed: false,
-    area: "device",
   });
   const b = fakeButton({ customId: `support_continue:${session.token}`, guild: made.guild });
-  const router = new ComponentRouter(ticketsModule.components ?? [], ctx);
+  const router = new ComponentRouter(allComponents(), ctx);
   await router.handle(b.interaction as unknown as ButtonInteraction);
   expect(b.wasDeferred()).toBe(true);
   expect(JSON.stringify(b.editReplies)).toContain("Ticket opened");
@@ -329,14 +362,12 @@ test("Still need help with the check off opens the ticket with the docs shown in
   expect(countOpenTicketsByUser(ctx.db, GUILD_ID, USER.id)).toBe(1);
   expect(JSON.stringify(made.channelMessages)).toContain("Docs shown");
   expect(JSON.stringify(made.channelMessages)).toContain("https://medius.k4tech.net/guide/help#logitech");
-  expect(JSON.stringify(made.logMessages)).toContain("Area");
-  expect(JSON.stringify(made.logMessages)).toContain("device");
-  expect(getSupportStats(ctx.db, GUILD_ID)).toEqual([
-    { metric: "continued", key: "device", count: 1 },
-  ]);
+  expect(JSON.stringify(made.logMessages)).toContain("Docs shown");
+  expect(JSON.stringify(made.logMessages)).not.toContain("Area");
+  expect(getSupportStats(ctx.db, GUILD_ID)).toEqual([{ metric: "continued", key: "", count: 1 }]);
 });
 
-test("Still need help with the check on asks the questions, then opens with the docs context", async () => {
+test("Still need help with the check on asks questions, then opens with docs context", async () => {
   const { fetchImpl } = stubFetch();
   const ctx = supportContext(fetchImpl, { check: true, questions: 1 });
   const made = makeGuild();
@@ -347,10 +378,9 @@ test("Still need help with the check on asks the questions, then opens with the 
     docs: DOCS,
     helpUrl: "https://medius.k4tech.net/guide/help",
     searchFailed: false,
-    area: "device",
   });
   const b = fakeButton({ customId: `support_continue:${session.token}`, guild: made.guild });
-  const router = new ComponentRouter(ticketsModule.components ?? [], ctx);
+  const router = new ComponentRouter(allComponents(), ctx);
   await router.handle(b.interaction as unknown as ButtonInteraction);
   expect(JSON.stringify(b.editReplies)).toContain("Question 1 of 1");
   expect(countOpenTicketsByUser(ctx.db, GUILD_ID, USER.id)).toBe(0);
@@ -358,19 +388,33 @@ test("Still need help with the check on asks the questions, then opens with the 
   expect(live.continuation).toMatchObject({
     kind: "command",
     subject: "my logitech mouse runs at 125 hz after the update today",
-    context: { area: "device", docs: [{ title: DOCS[0]!.title, url: DOCS[0]!.url }, { title: DOCS[1]!.title, url: DOCS[1]!.url }] },
+    context: { docs: [{ title: HELPDOC.title, url: HELPDOC.url }, { title: PAGEDOC.title, url: PAGEDOC.url }] },
   });
-
-  // Answer the one question right through the real component handler.
-  const answer = fakeButton({
-    customId: `ticket_check:${live.token}:0:${live.questions[0]!.answerIndex}`,
-    guild: made.guild,
-  });
+  const answer = fakeButton({ customId: `ticket_check:${live.token}:0:${live.questions[0]!.answerIndex}`, guild: made.guild });
   await router.handle(answer.interaction as unknown as ButtonInteraction);
   expect(getSession(live.token)?.finished).toBe(true);
   expect(JSON.stringify(answer.editReplies)).toContain("Ticket opened");
   expect(countOpenTicketsByUser(ctx.db, GUILD_ID, USER.id)).toBe(1);
   expect(JSON.stringify(made.channelMessages)).toContain("https://medius.k4tech.net/guide/help#logitech");
+});
+
+test("a short /ask question cannot bypass the ticket minimum description", async () => {
+  const { fetchImpl } = stubFetch();
+  const ctx = supportContext(fetchImpl);
+  const made = makeGuild();
+  const session = createPendingSupport({
+    guildId: GUILD_ID,
+    userId: USER.id,
+    description: "hi",
+    docs: DOCS,
+    helpUrl: "https://medius.k4tech.net/guide/help",
+    searchFailed: false,
+  });
+  const b = fakeButton({ customId: `support_continue:${session.token}`, guild: made.guild });
+  const router = new ComponentRouter(allComponents(), ctx);
+  await router.handle(b.interaction as unknown as ButtonInteraction);
+  expect(JSON.stringify(b.editReplies)).toContain("at least **10 words**");
+  expect(countOpenTicketsByUser(ctx.db, GUILD_ID, USER.id)).toBe(0);
 });
 
 test("an expired prompt cannot open a ticket", async () => {
@@ -387,17 +431,61 @@ test("an expired prompt cannot open a ticket", async () => {
     now: Date.now() - 20 * 60_000,
   });
   const b = fakeButton({ customId: `support_continue:${session.token}`, guild });
-  const router = new ComponentRouter(ticketsModule.components ?? [], ctx);
+  const router = new ComponentRouter(allComponents(), ctx);
   await router.handle(b.interaction as unknown as ButtonInteraction);
   expect(JSON.stringify(b.updates)).toContain("expired");
   expect(countOpenTicketsByUser(ctx.db, GUILD_ID, USER.id)).toBe(0);
+});
+
+test("a cooldown reply clears the docs buttons", async () => {
+  const { fetchImpl } = stubFetch();
+  const ctx = supportContext(fetchImpl, { check: true, questions: 1 });
+  recordCheckFail(ctx.db, GUILD_ID, USER.id, Date.now());
+  const made = makeGuild();
+  const session = createPendingSupport({
+    guildId: GUILD_ID,
+    userId: USER.id,
+    description: "my logitech mouse runs at 125 hz after the update today",
+    docs: DOCS,
+    helpUrl: "https://medius.k4tech.net/guide/help",
+    searchFailed: false,
+  });
+  const b = fakeButton({ customId: `support_continue:${session.token}`, guild: made.guild });
+  const router = new ComponentRouter(allComponents(), ctx);
+  await router.handle(b.interaction as unknown as ButtonInteraction);
+  const first = b.editReplies[0] as { components?: unknown[]; embeds?: unknown[] };
+  expect(first.components).toEqual([]);
+  expect(JSON.stringify(first.embeds)).toContain("You can try again");
+  expect(countOpenTicketsByUser(ctx.db, GUILD_ID, USER.id)).toBe(0);
+});
+
+test("a double click on Still need help is acknowledged quietly, not painted expired", async () => {
+  const { fetchImpl } = stubFetch();
+  const ctx = supportContext(fetchImpl);
+  const made = makeGuild();
+  const session = createPendingSupport({
+    guildId: GUILD_ID,
+    userId: USER.id,
+    description: "my logitech mouse runs at 125 hz after the update today",
+    docs: DOCS,
+    helpUrl: "https://medius.k4tech.net/guide/help",
+    searchFailed: false,
+  });
+  const b = fakeButton({ customId: `support_continue:${session.token}`, guild: made.guild });
+  const router = new ComponentRouter(allComponents(), ctx);
+  await router.handle(b.interaction as unknown as ButtonInteraction);
+  expect(countOpenTicketsByUser(ctx.db, GUILD_ID, USER.id)).toBe(1);
+  await router.handle(b.interaction as unknown as ButtonInteraction);
+  expect(JSON.stringify(b.updates)).not.toContain("expired");
+  expect(b.editReplies).toHaveLength(1);
+  expect(countOpenTicketsByUser(ctx.db, GUILD_ID, USER.id)).toBe(1);
 });
 
 test("the description modal shows the docs screen before starting the check", async () => {
   const { fetchImpl, calls } = stubFetch();
   const ctx = supportContext(fetchImpl, { check: true, questions: 1 });
   const made = makeGuild();
-  const callsOut: string[] = [];
+  const out: string[] = [];
   const edits: unknown[] = [];
   const subject = "my logitech mouse runs at 125 hz after the update today";
   const modal = {
@@ -407,20 +495,19 @@ test("the description modal shows the docs screen before starting the check", as
     fields: { fields: new Map([["subject", { value: subject }]]), has: () => true, getTextInputValue: () => subject },
     isButton: () => false,
     isModalSubmit: () => true,
-    deferReply: async () => void callsOut.push("deferReply"),
+    deferReply: async () => void out.push("deferReply"),
     editReply: async (p: unknown) => {
-      callsOut.push("editReply");
+      out.push("editReply");
       edits.push(p);
     },
   };
-  const router = new ComponentRouter(ticketsModule.components ?? [], ctx);
+  const router = new ComponentRouter(allComponents(), ctx);
   await router.handle(modal as unknown as ModalSubmitInteraction);
-  expect(callsOut).toEqual(["deferReply", "editReply"]);
+  expect(out).toEqual(["deferReply", "editReply"]);
   expect(JSON.stringify(edits)).toContain("Before opening a ticket");
   expect(JSON.stringify(edits)).toContain("Press Force 1000 Hz.");
   expect(JSON.stringify(edits)).not.toContain("Question 1 of 1");
-  expect(calls.search).toHaveLength(1);
-  expect(calls.jev).toHaveLength(1);
+  expect(calls).toHaveLength(1);
   expect(getSupportStats(ctx.db, GUILD_ID).some((s) => s.metric === "ticket_prompt")).toBe(true);
 });
 
@@ -440,9 +527,344 @@ test("when the docs search is down the description modal falls straight through 
     deferReply: async () => {},
     editReply: async (p: unknown) => void edits.push(p),
   };
-  const router = new ComponentRouter(ticketsModule.components ?? [], ctx);
+  const router = new ComponentRouter(allComponents(), ctx);
   await router.handle(modal as unknown as ModalSubmitInteraction);
   expect(JSON.stringify(edits)).toContain("Question 1 of 1");
+});
+
+test("/ticket open for a member shows the docs screen before the check", async () => {
+  const { fetchImpl } = stubFetch();
+  const ctx = supportContext(fetchImpl, { check: true, questions: 1 });
+  ctx.config.set(GUILD_ID, CONFIG_KEYS.ticketCategoryId, "cat1");
+  const made = makeGuild();
+  const replies: unknown[] = [];
+  const edits: unknown[] = [];
+  const deferred: unknown[] = [];
+  const subject = "my logitech mouse runs at 125 hz after the update today";
+  const interaction = {
+    guild: made.guild,
+    guildId: GUILD_ID,
+    user: USER,
+    options: { getSubcommand: () => "open", getUser: () => null, getString: () => subject },
+    memberPermissions: { has: () => false },
+    reply: async (p: unknown) => void replies.push(p),
+    deferReply: async (p: unknown) => void deferred.push(p),
+    editReply: async (p: unknown) => void edits.push(p),
+  };
+  const command = ticketsModule.commands![0]!;
+  await command.execute(interaction as unknown as ChatInputCommandInteraction, ctx);
+  expect(replies).toEqual([]);
+  expect(deferred).toHaveLength(1);
+  expect(JSON.stringify(edits)).toContain("Before opening a ticket");
+  expect(JSON.stringify(edits)).not.toContain("Question 1 of 1");
+  expect(countOpenTicketsByUser(ctx.db, GUILD_ID, USER.id)).toBe(0);
+});
+
+test("docs_search opens a modal, and its submit shows the docs screen", async () => {
+  const { fetchImpl } = stubFetch();
+  const ctx = supportContext(fetchImpl);
+  const made = makeGuild();
+  const router = new ComponentRouter(allComponents(), ctx);
+  const modals: unknown[] = [];
+  await router.handle({
+    customId: "docs_search",
+    guild: made.guild,
+    guildId: GUILD_ID,
+    user: USER,
+    isButton: () => true,
+    isModalSubmit: () => false,
+    reply: async () => {},
+    showModal: async (m: unknown) => void modals.push(m),
+  } as unknown as ButtonInteraction);
+  expect(modals).toHaveLength(1);
+  const edits: unknown[] = [];
+  const question = "my logitech mouse runs at 125hz";
+  const modal = {
+    customId: "docs_search_modal",
+    guild: made.guild,
+    user: USER,
+    fields: { getTextInputValue: () => question },
+    isButton: () => false,
+    isModalSubmit: () => true,
+    deferReply: async () => {},
+    editReply: async (p: unknown) => void edits.push(p),
+  };
+  await router.handle(modal as unknown as ModalSubmitInteraction);
+  expect(JSON.stringify(edits)).toContain("Docs search");
+  expect(JSON.stringify(edits)).toContain("Press Force 1000 Hz.");
+});
+
+function fakeMessage(opts: {
+  content: string;
+  authorId?: string;
+  mentionsBot?: boolean;
+  referenced?: { id: string; author: { id: string; bot?: boolean }; content: string } | null;
+  canSend?: boolean;
+  bot?: boolean;
+}) {
+  const sent: unknown[] = [];
+  const author = { id: opts.authorId ?? ASKER.id, username: "author", bot: opts.bot ?? false };
+  const mentionsBot = opts.mentionsBot ?? opts.content.includes(`<@${BOT_ID}>`);
+  const channelId = "general";
+  let fetchCalls = 0;
+  const channel = {
+    id: channelId,
+    isThread: () => false,
+    permissionsFor: () => ({ has: () => opts.canSend ?? true }),
+    messages: {
+      fetch: async (id: string) => {
+        fetchCalls++;
+        return opts.referenced ?? { id, author: { id: "other", username: "other", bot: false }, content: "" };
+      },
+    },
+    send: async (p: unknown) => {
+      sent.push(p);
+      return { id: "sent-1" };
+    },
+  };
+  const message = {
+    id: "msg-1",
+    guildId: GUILD_ID,
+    channelId,
+    author,
+    content: opts.content,
+    client: { user: { id: BOT_ID } },
+    guild: { members: { me: { id: BOT_ID } } },
+    channel,
+    reference: opts.referenced ? { messageId: opts.referenced.id } : null,
+    mentions: {
+      users: new Map(mentionsBot ? [[BOT_ID, { id: BOT_ID }]] : []),
+      repliedUser: opts.referenced ? { id: opts.referenced.author.id } : null,
+    },
+    inGuild: () => true,
+  };
+  return { message: message as unknown as Message, sent, fetches: () => fetchCalls };
+}
+
+const mentionListener = () => supportModule.listeners![0]!;
+const emitMessage = async (ctx: AppContext, message: Message) => {
+  await (mentionListener().handle as (ctx: AppContext, ...args: unknown[]) => Promise<void> | void)(ctx, message);
+};
+
+test("@mention in chat posts a public docs answer with buttons for the asker", async () => {
+  const { fetchImpl, calls } = stubFetch();
+  const ctx = supportContext(fetchImpl);
+  const fm = fakeMessage({ content: `<@${BOT_ID}> my logitech mouse runs at 125hz` });
+  await emitMessage(ctx, fm.message);
+  expect(calls[0]!.body).toMatchObject({ query: "my logitech mouse runs at 125hz", kinds: ["help", "docs", "releases", "devices"] });
+  expect(fm.sent).toHaveLength(1);
+  const payload = fm.sent[0] as { embeds: unknown[]; components: unknown[]; allowedMentions: unknown };
+  expect(JSON.stringify(payload.embeds)).toContain("Press Force 1000 Hz.");
+  expect(JSON.stringify(payload.components)).toContain("support_continue:");
+  expect(payload.allowedMentions).toEqual({ parse: [], users: [] });
+});
+
+test("a helper replying to another user's message and mentioning the bot searches the referenced message and pings the asker once", async () => {
+  const { fetchImpl, calls } = stubFetch();
+  const ctx = supportContext(fetchImpl);
+  const fm = fakeMessage({
+    content: `<@${BOT_ID}> this one`,
+    authorId: HELPER.id,
+    mentionsBot: true,
+    referenced: { id: "target-1", author: { id: ASKER.id }, content: "my logitech mouse runs at 125hz" },
+  });
+  await emitMessage(ctx, fm.message);
+  expect(calls[0]!.body).toMatchObject({ query: "my logitech mouse runs at 125hz" });
+  const payload = fm.sent[0] as { content: string; allowedMentions: { users: string[] }; reply: unknown };
+  expect(payload.content).toContain(`<@${ASKER.id}>`);
+  expect(payload.allowedMentions.users).toEqual([ASKER.id]);
+  expect(payload.reply).toBeDefined();
+});
+
+test("reply to a bot message triggers search on the new text, and skips bots, tickets, logs, unsendable channels and cooldown", async () => {
+  const { fetchImpl, calls } = stubFetch();
+  const ctx = supportContext(fetchImpl);
+  const replyToBot = fakeMessage({
+    content: "my logitech mouse runs at 125hz",
+    authorId: "u-reply",
+    referenced: { id: "bot-msg", author: { id: BOT_ID, bot: true }, content: "old answer" },
+  });
+  await emitMessage(ctx, replyToBot.message);
+  expect(replyToBot.sent).toHaveLength(1);
+
+  const botMessage = fakeMessage({ content: `<@${BOT_ID}> hi`, bot: true });
+  await emitMessage(ctx, botMessage.message);
+  expect(botMessage.sent).toHaveLength(0);
+
+  const noSend = fakeMessage({ content: `<@${BOT_ID}> my logitech mouse runs at 125hz`, canSend: false });
+  await emitMessage(ctx, noSend.message);
+  expect(noSend.sent).toHaveLength(0);
+
+  const empty = fakeMessage({ content: `<@${BOT_ID}> ` });
+  await emitMessage(ctx, empty.message);
+  expect(empty.sent).toHaveLength(0);
+
+  const first = fakeMessage({ content: `<@${BOT_ID}> my logitech mouse runs at 125hz`, authorId: "u9" });
+  await emitMessage(ctx, first.message);
+  const second = fakeMessage({ content: `<@${BOT_ID}> my logitech mouse runs at 125hz`, authorId: "u9" });
+  await emitMessage(ctx, second.message);
+  expect(first.sent).toHaveLength(1);
+  expect(second.sent).toHaveLength(0);
+  expect(calls.length).toBeGreaterThan(0);
+});
+
+test("public prompt buttons never repaint the answer: solved clears buttons, helper denial stays ephemeral, asker continues via check", async () => {
+  const { fetchImpl } = stubFetch();
+  const ctx = supportContext(fetchImpl, { check: true, questions: 1 });
+  const made = makeGuild();
+  const router = new ComponentRouter(allComponents(), ctx);
+  const session = createPendingSupport({
+    guildId: GUILD_ID,
+    askerId: ASKER.id,
+    triggerId: HELPER.id,
+    description: "my logitech mouse runs at 125 hz after the update today",
+    docs: DOCS,
+    helpUrl: "https://medius.k4tech.net/guide/help",
+    searchFailed: false,
+    source: "public",
+    channelId: "general",
+  });
+
+  // A non-staff helper cannot open a ticket for someone else: ephemeral denial, buttons stay.
+  const helperClick = fakeButton({ customId: `support_continue:${session.token}`, guild: made.guild, userId: HELPER.id });
+  await router.handle(helperClick.interaction as unknown as ButtonInteraction);
+  expect(helperClick.wasDeferred()).toBe(true);
+  expect(JSON.stringify(helperClick.followUps)).toContain("Only the person who asked or staff");
+  expect(helperClick.messageEdits).toEqual([]);
+  expect(getPendingSupport(session.token)?.finished).toBeUndefined();
+
+  // Solved by the helper removes buttons, keeps the public embed, and counts the doc.
+  const solved = fakeButton({ customId: `support_solved:${session.token}`, guild: made.guild, userId: HELPER.id });
+  await router.handle(solved.interaction as unknown as ButtonInteraction);
+  expect(solved.messageEdits).toEqual([{ components: [] }]);
+  expect(solved.updates).toEqual([]);
+  expect(getPendingSupport(session.token)?.finished).toBe(true);
+
+  // Asker continues: public buttons cleared, ephemeral check question, then ticket opens ephemerally.
+  const session2 = createPendingSupport({
+    guildId: GUILD_ID,
+    askerId: ASKER.id,
+    triggerId: HELPER.id,
+    description: "my logitech mouse runs at 125 hz after the update today",
+    docs: DOCS,
+    helpUrl: "https://medius.k4tech.net/guide/help",
+    searchFailed: false,
+    source: "public",
+    channelId: "general",
+  });
+  const askerClick = fakeButton({ customId: `support_continue:${session2.token}`, guild: made.guild, userId: ASKER.id });
+  await router.handle(askerClick.interaction as unknown as ButtonInteraction);
+  expect(askerClick.messageEdits).toEqual([{ components: [] }]);
+  expect(JSON.stringify(askerClick.followUps)).toContain("Question 1 of 1");
+  expect(askerClick.followUps[0]).toMatchObject({ flags: 64 });
+  const live = sessionFor(GUILD_ID, ASKER.id)!;
+  expect(live).toBeDefined();
+  const answer = fakeButton({ customId: `ticket_check:${live.token}:0:${live.questions[0]!.answerIndex}`, guild: made.guild, userId: ASKER.id });
+  await router.handle(answer.interaction as unknown as ButtonInteraction);
+  expect(JSON.stringify(answer.editReplies)).toContain("Ticket opened");
+  expect(countOpenTicketsByUser(ctx.db, GUILD_ID, ASKER.id)).toBe(1);
+});
+
+test("an expired public prompt clears its buttons and replies ephemerally", async () => {
+  const { fetchImpl } = stubFetch();
+  const ctx = supportContext(fetchImpl);
+  const made = makeGuild();
+  const router = new ComponentRouter(allComponents(), ctx);
+  const session = createPendingSupport({
+    guildId: GUILD_ID,
+    askerId: ASKER.id,
+    triggerId: ASKER.id,
+    description: "my logitech mouse runs at 125 hz after the update today",
+    docs: DOCS,
+    helpUrl: "https://medius.k4tech.net/guide/help",
+    searchFailed: false,
+    source: "public",
+    now: Date.now() - 20 * 60_000,
+  });
+  const b = fakeButton({ customId: `support_continue:${session.token}`, guild: made.guild, userId: ASKER.id });
+  await router.handle(b.interaction as unknown as ButtonInteraction);
+  expect(b.messageEdits).toEqual([{ components: [] }]);
+  expect(JSON.stringify(b.followUps)).toContain("expired");
+});
+
+test("context menu Search docs shows an ephemeral answer, offers Post to channel, and only staff get Open ticket for author", async () => {
+  const { fetchImpl } = stubFetch();
+  const ctx = supportContext(fetchImpl);
+  const made = makeGuild();
+  const run = async (userId: string) => {
+    const edits: unknown[] = [];
+    const interaction = {
+      guild: made.guild,
+      user: { id: userId, username: userId },
+      targetMessage: {
+        id: "target-msg",
+        author: { id: ASKER.id, username: ASKER.username, bot: false },
+        content: "my logitech mouse runs at 125hz",
+        channelId: "general",
+      },
+      deferReply: async () => {},
+      editReply: async (p: unknown) => void edits.push(p),
+      reply: async () => {},
+    };
+    await runContextSearch(interaction as unknown as MessageContextMenuCommandInteraction, ctx);
+    return JSON.stringify(edits);
+  };
+  const member = await run(HELPER.id);
+  expect(member).toContain("Docs search");
+  expect(member).toContain("Post to channel");
+  expect(member).not.toContain("Open ticket for author");
+
+  const staffGuild = makeGuild();
+  const origFetch = staffGuild.guild.members.fetch;
+  (staffGuild.guild.members as { fetch: unknown }).fetch = async (id: string) =>
+    id === "staff"
+      ? { id, user: { id, username: "staff", bot: false }, permissions: { has: () => true }, roles: { cache: new Map() } }
+      : origFetch(id);
+  const edits: unknown[] = [];
+  await runContextSearch(
+    {
+      guild: staffGuild.guild,
+      user: { id: "staff", username: "staff" },
+      targetMessage: {
+        id: "target-msg",
+        author: { id: ASKER.id, username: ASKER.username, bot: false },
+        content: "my logitech mouse runs at 125hz",
+        channelId: "general",
+      },
+      deferReply: async () => {},
+      editReply: async (p: unknown) => void edits.push(p),
+      reply: async () => {},
+    } as unknown as MessageContextMenuCommandInteraction,
+    ctx,
+  );
+  expect(JSON.stringify(edits)).toContain("Open ticket for author");
+});
+
+test("Post to channel posts the answer publicly citing the asker, then the asker can continue", async () => {
+  const { fetchImpl } = stubFetch();
+  const ctx = supportContext(fetchImpl);
+  const made = makeGuild();
+  const router = new ComponentRouter(allComponents(), ctx);
+  const session = createPendingSupport({
+    guildId: GUILD_ID,
+    askerId: ASKER.id,
+    triggerId: HELPER.id,
+    description: "my logitech mouse runs at 125 hz after the update today",
+    docs: DOCS,
+    helpUrl: "https://medius.k4tech.net/guide/help",
+    searchFailed: false,
+    source: "helper",
+    channelId: "general",
+    targetMessageId: "target-msg",
+  });
+  const b = fakeButton({ customId: `docs_post:${session.token}`, guild: made.guild, userId: HELPER.id });
+  await router.handle(b.interaction as unknown as ButtonInteraction);
+  expect(b.wasDeferred()).toBe(true);
+  expect(JSON.stringify(b.editReplies)).toContain("Posted");
+  const publicMsg = made.channelMessages.find((m) => m.channel === "general")!;
+  expect(JSON.stringify(publicMsg.payload)).toContain(`<@${ASKER.id}>`);
+  expect(JSON.stringify(publicMsg.payload)).toContain("Press Force 1000 Hz.");
+  expect(JSON.stringify(publicMsg.payload)).toContain("support_continue:");
 });
 
 test("forgetting a member drops their pending description prompt", () => {
@@ -467,111 +889,248 @@ test("forgetting a member drops their pending description prompt", () => {
   expect(getPendingSupport(other.token)).toBeDefined();
 });
 
-test("a short /ask question cannot bypass the ticket minimum description", async () => {
-  const { fetchImpl } = stubFetch();
-  const ctx = supportContext(fetchImpl);
-  const made = makeGuild();
-  const session = createPendingSupport({
-    guildId: GUILD_ID,
-    userId: USER.id,
-    description: "hi",
-    docs: DOCS,
-    helpUrl: "https://medius.k4tech.net/guide/help",
-    searchFailed: false,
-  });
-  const b = fakeButton({ customId: `support_continue:${session.token}`, guild: made.guild });
-  const router = new ComponentRouter(ticketsModule.components ?? [], ctx);
-  await router.handle(b.interaction as unknown as ButtonInteraction);
-  expect(JSON.stringify(b.editReplies)).toContain("at least **10 words**");
-  expect(countOpenTicketsByUser(ctx.db, GUILD_ID, USER.id)).toBe(0);
-  expect(b.wasDeferred()).toBe(true);
-});
+function makeStaff(guild: Guild) {
+  const orig = (guild.members as { fetch: (id: string) => Promise<unknown> }).fetch;
+  (guild.members as { fetch: (id: string) => Promise<unknown> }).fetch = async (id: string) =>
+    id === "staff"
+      ? { id, user: { id, username: "staff", bot: false }, permissions: { has: () => true }, roles: { cache: new Map() } }
+      : orig(id);
+}
 
-test("/ticket open for a member shows the docs screen before the check", async () => {
+test("public prompt staff click opens a ticket for the asker without the check and keeps the public answer", async () => {
   const { fetchImpl } = stubFetch();
   const ctx = supportContext(fetchImpl, { check: true, questions: 1 });
-  ctx.config.set(GUILD_ID, CONFIG_KEYS.ticketCategoryId, "cat1");
   const made = makeGuild();
-  const replies: unknown[] = [];
-  const edits: unknown[] = [];
-  const deferred: unknown[] = [];
-  const subject = "my logitech mouse runs at 125 hz after the update today";
-  const interaction = {
-    guild: made.guild,
-    guildId: GUILD_ID,
-    user: USER,
-    options: {
-      getSubcommand: () => "open",
-      getUser: () => null,
-      getString: (_name: string, _required?: boolean) => subject,
-    },
-    memberPermissions: { has: () => false },
-    reply: async (p: unknown) => void replies.push(p),
-    deferReply: async (p: unknown) => void deferred.push(p),
-    editReply: async (p: unknown) => void edits.push(p),
-  };
-  const command = ticketsModule.commands![0]!;
-  await command.execute(interaction as unknown as ChatInputCommandInteraction, ctx);
-  expect(replies).toEqual([]);
-  expect(deferred).toHaveLength(1);
-  expect(JSON.stringify(edits)).toContain("Before opening a ticket");
-  expect(JSON.stringify(edits)).toContain("Press Force 1000 Hz.");
-  expect(JSON.stringify(edits)).not.toContain("Question 1 of 1");
-  expect(countOpenTicketsByUser(ctx.db, GUILD_ID, USER.id)).toBe(0);
-});
-
-test("a double click on Still need help is acknowledged quietly, not painted expired", async () => {
-  const { fetchImpl } = stubFetch();
-  const ctx = supportContext(fetchImpl);
-  const made = makeGuild();
+  makeStaff(made.guild);
+  const router = new ComponentRouter(allComponents(), ctx);
   const session = createPendingSupport({
     guildId: GUILD_ID,
-    userId: USER.id,
+    askerId: ASKER.id,
+    triggerId: HELPER.id,
     description: "my logitech mouse runs at 125 hz after the update today",
     docs: DOCS,
     helpUrl: "https://medius.k4tech.net/guide/help",
     searchFailed: false,
+    source: "public",
+    channelId: "general",
   });
-  const b = fakeButton({ customId: `support_continue:${session.token}`, guild: made.guild });
-  const router = new ComponentRouter(ticketsModule.components ?? [], ctx);
+  const b = fakeButton({ customId: `support_continue:${session.token}`, guild: made.guild, userId: "staff" });
   await router.handle(b.interaction as unknown as ButtonInteraction);
-  expect(countOpenTicketsByUser(ctx.db, GUILD_ID, USER.id)).toBe(1);
-  await router.handle(b.interaction as unknown as ButtonInteraction);
-  expect(JSON.stringify(b.updates)).not.toContain("expired");
-  expect(b.editReplies).toHaveLength(1);
-  expect(countOpenTicketsByUser(ctx.db, GUILD_ID, USER.id)).toBe(1);
+  expect(b.messageEdits).toEqual([{ components: [] }]);
+  expect(JSON.stringify(b.followUps)).toContain("Ticket opened");
+  expect(countOpenTicketsByUser(ctx.db, GUILD_ID, ASKER.id)).toBe(1);
+  expect(sessionFor(GUILD_ID, ASKER.id)).toBeUndefined();
 });
 
-test("a cooldown reply clears the docs buttons", async () => {
+test("staff can open a ticket for a message author from the context menu result", async () => {
   const { fetchImpl } = stubFetch();
-  const ctx = supportContext(fetchImpl, { check: true, questions: 1 });
-  recordCheckFail(ctx.db, GUILD_ID, USER.id, Date.now());
+  const ctx = supportContext(fetchImpl);
   const made = makeGuild();
+  makeStaff(made.guild);
+  const router = new ComponentRouter(allComponents(), ctx);
   const session = createPendingSupport({
     guildId: GUILD_ID,
-    userId: USER.id,
+    askerId: ASKER.id,
+    triggerId: HELPER.id,
     description: "my logitech mouse runs at 125 hz after the update today",
     docs: DOCS,
     helpUrl: "https://medius.k4tech.net/guide/help",
     searchFailed: false,
+    source: "helper",
+    channelId: "general",
+    targetMessageId: "target-msg",
   });
-  const b = fakeButton({ customId: `support_continue:${session.token}`, guild: made.guild });
-  const router = new ComponentRouter(ticketsModule.components ?? [], ctx);
-  await router.handle(b.interaction as unknown as ButtonInteraction);
-  const first = b.editReplies[0] as { components?: unknown[]; embeds?: unknown[] };
-  expect(first.components).toEqual([]);
-  expect(JSON.stringify(first.embeds)).toContain("You can try again");
-  expect(countOpenTicketsByUser(ctx.db, GUILD_ID, USER.id)).toBe(0);
+  const nonStaff = fakeButton({ customId: `docs_open:${session.token}`, guild: made.guild, userId: HELPER.id });
+  await router.handle(nonStaff.interaction as unknown as ButtonInteraction);
+  expect(nonStaff.wasDeferred()).toBe(true);
+  expect(JSON.stringify(nonStaff.followUps)).toContain("Only staff");
+  const staff = fakeButton({ customId: `docs_open:${session.token}`, guild: made.guild, userId: "staff" });
+  await router.handle(staff.interaction as unknown as ButtonInteraction);
+  expect(JSON.stringify(staff.editReplies)).toContain("Ticket opened for");
+  expect(countOpenTicketsByUser(ctx.db, GUILD_ID, ASKER.id)).toBe(1);
 });
 
-test("Jev escalation is counted separately", async () => {
-  const { fetchImpl } = stubFetch({ jev: { needs: 0.9 } });
+test("mentions in the configured log channel are skipped", async () => {
+  const { fetchImpl, calls } = stubFetch();
   const ctx = supportContext(fetchImpl);
+  ctx.config.set(GUILD_ID, CONFIG_KEYS.modLogChannelId, "general");
+  const fm = fakeMessage({ content: `<@${BOT_ID}> my logitech mouse runs at 125hz`, authorId: "u-logs" });
+  await emitMessage(ctx, fm.message);
+  expect(fm.sent).toHaveLength(0);
+  expect(calls).toEqual([]);
+});
+
+
+test("Help answers are shown before other docs even when the API returns a page first", async () => {
+  const { fetchImpl } = stubFetch({ docs: [PAGEDOC, HELPDOC] });
+  const ctx = supportContext(fetchImpl);
+  ctx.config.set(GUILD_ID, CONFIG_KEYS.docsSearchResults, 1);
   const { guild } = makeGuild();
-  await runAskCommand(ctx, guild);
-  expect(getSupportStats(ctx.db, GUILD_ID)).toEqual([
-    { metric: "area", key: "device", count: 1 },
-    { metric: "ask", key: "device", count: 1 },
-    { metric: "jev_escalate", key: "device", count: 1 },
-  ]);
+  const { edits } = await runAskCommand(ctx, guild);
+  const text = JSON.stringify(edits);
+  expect(text).toContain(HELPDOC.url);
+  expect(text).not.toContain(PAGEDOC.url);
+});
+
+test("a helper's context-menu result without docs points only at the Help page", async () => {
+  const { fetchImpl } = stubFetch({ docs: [] });
+  const ctx = supportContext(fetchImpl);
+  const made = makeGuild();
+  const edits: unknown[] = [];
+  await runContextSearch(
+    {
+      guild: made.guild,
+      user: { id: HELPER.id, username: HELPER.username },
+      targetMessage: {
+        id: "target-msg",
+        author: { id: ASKER.id, username: ASKER.username, bot: false },
+        content: "how do i flash",
+        channelId: "general",
+      },
+      deferReply: async () => {},
+      editReply: async (p: unknown) => void edits.push(p),
+      reply: async () => {},
+    } as unknown as MessageContextMenuCommandInteraction,
+    ctx,
+  );
+  const text = JSON.stringify(edits);
+  expect(text).toContain("No matching answer in the docs");
+  expect(text).not.toContain("below");
+  expect(text).not.toContain("Post to channel");
+});
+
+test("a context menu search on a bot message offers no post or ticket buttons", async () => {
+  const { fetchImpl } = stubFetch();
+  const ctx = supportContext(fetchImpl);
+  const made = makeGuild();
+  makeStaff(made.guild);
+  const edits: unknown[] = [];
+  await runContextSearch(
+    {
+      guild: made.guild,
+      user: { id: "staff", username: "staff" },
+      targetMessage: {
+        id: "target-msg",
+        author: { id: BOT_ID, username: "Clanker", bot: true },
+        content: "Press Force 1000 Hz.",
+        channelId: "general",
+      },
+      deferReply: async () => {},
+      editReply: async (p: unknown) => void edits.push(p),
+      reply: async () => {},
+    } as unknown as MessageContextMenuCommandInteraction,
+    ctx,
+  );
+  const text = JSON.stringify(edits);
+  expect(text).toContain("Press Force 1000 Hz.");
+  expect(text).not.toContain("Post to channel");
+  expect(text).not.toContain("Open ticket for author");
+});
+
+test("staff can open a ticket on behalf of a short public prompt, but not for a bot or missing member", async () => {
+  const { fetchImpl } = stubFetch();
+  const ctx = supportContext(fetchImpl);
+  const made = makeGuild();
+  makeStaff(made.guild);
+  const router = new ComponentRouter(allComponents(), ctx);
+  const short = createPendingSupport({
+    guildId: GUILD_ID,
+    askerId: ASKER.id,
+    triggerId: HELPER.id,
+    description: "help",
+    docs: DOCS,
+    helpUrl: "https://medius.k4tech.net/guide/help",
+    searchFailed: false,
+    source: "public",
+    channelId: "general",
+  });
+  const b = fakeButton({ customId: `support_continue:${short.token}`, guild: made.guild, userId: "staff" });
+  await router.handle(b.interaction as unknown as ButtonInteraction);
+  expect(JSON.stringify(b.followUps)).toContain("Ticket opened");
+  expect(countOpenTicketsByUser(ctx.db, GUILD_ID, ASKER.id)).toBe(1);
+
+  const botAsk = createPendingSupport({
+    guildId: GUILD_ID,
+    askerId: BOT_ID,
+    triggerId: HELPER.id,
+    description: "a bot message asking for help",
+    docs: DOCS,
+    helpUrl: "https://medius.k4tech.net/guide/help",
+    searchFailed: false,
+    source: "public",
+    channelId: "general",
+  });
+  const botClick = fakeButton({ customId: `support_continue:${botAsk.token}`, guild: made.guild, userId: "staff" });
+  await router.handle(botClick.interaction as unknown as ButtonInteraction);
+  expect(JSON.stringify(botClick.followUps)).toContain("Bots don't get tickets");
+  expect(countOpenTicketsByUser(ctx.db, GUILD_ID, BOT_ID)).toBe(0);
+
+  const staffOpen = createPendingSupport({
+    guildId: GUILD_ID,
+    askerId: BOT_ID,
+    triggerId: HELPER.id,
+    description: "a bot message",
+    docs: DOCS,
+    helpUrl: "https://medius.k4tech.net/guide/help",
+    searchFailed: false,
+    source: "helper",
+    channelId: "general",
+  });
+  const openClick = fakeButton({ customId: `docs_open:${staffOpen.token}`, guild: made.guild, userId: "staff" });
+  await router.handle(openClick.interaction as unknown as ButtonInteraction);
+  expect(JSON.stringify(openClick.editReplies)).toContain("Can't open a ticket");
+});
+
+test("direct mention keeps other mentions, while a helper's referenced message strips all mentions", async () => {
+  const { fetchImpl, calls } = stubFetch();
+  const ctx = supportContext(fetchImpl);
+  const direct = fakeMessage({ content: `<@${BOT_ID}> ask <@999999999999999999> about flash`, authorId: "u-direct" });
+  await emitMessage(ctx, direct.message);
+  expect((calls[0]!.body as { query: string }).query).toContain("<@999999999999999999>");
+
+  const helper = fakeMessage({
+    content: `<@${BOT_ID}> this one`,
+    authorId: "u-helper",
+    mentionsBot: true,
+    referenced: { id: "target-2", author: { id: ASKER.id }, content: `hey <@999999999999999999> how do i flash` },
+  });
+  await emitMessage(ctx, helper.message);
+  expect((calls[1]!.body as { query: string }).query).toBe("hey how do i flash");
+});
+
+test("skipped log channels fetch no referenced message, and sweeping clears the public cooldown", async () => {
+  const { fetchImpl, calls } = stubFetch();
+  const ctx = supportContext(fetchImpl);
+  ctx.config.set(GUILD_ID, CONFIG_KEYS.modLogChannelId, "general");
+  const skipped = fakeMessage({
+    content: `<@${BOT_ID}> this one`,
+    authorId: "u-skip",
+    mentionsBot: true,
+    referenced: { id: "target-3", author: { id: ASKER.id }, content: "my logitech mouse runs at 125hz" },
+  });
+  await emitMessage(ctx, skipped.message);
+  expect(skipped.sent).toHaveLength(0);
+  expect(skipped.fetches()).toBe(0);
+
+  ctx.config.set(GUILD_ID, CONFIG_KEYS.modLogChannelId, "logs");
+  const first = fakeMessage({ content: `<@${BOT_ID}> my logitech mouse runs at 125hz`, authorId: "u-cool" });
+  const second = fakeMessage({ content: `<@${BOT_ID}> my logitech mouse runs at 125hz`, authorId: "u-cool" });
+  await emitMessage(ctx, first.message);
+  await emitMessage(ctx, second.message);
+  expect(first.sent).toHaveLength(1);
+  expect(second.sent).toHaveLength(0);
+  sweepSupportSessions(Date.now() + 20_000);
+  const third = fakeMessage({ content: `<@${BOT_ID}> my logitech mouse runs at 125hz`, authorId: "u-cool" });
+  await emitMessage(ctx, third.message);
+  expect(third.sent).toHaveLength(1);
+});
+
+test("long mention messages still fit the search API limits", async () => {
+  const { fetchImpl, calls } = stubFetch();
+  const ctx = supportContext(fetchImpl);
+  const fm = fakeMessage({ content: `<@${BOT_ID}> ` + "x".repeat(1200), authorId: "u-long" });
+  await emitMessage(ctx, fm.message);
+  expect(fm.sent).toHaveLength(1);
+  const body = calls[0]!.body as { query: string };
+  expect(body.query).toHaveLength(500);
 });
