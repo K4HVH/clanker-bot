@@ -86,7 +86,7 @@ export function createClient(
 
   client.once(Events.ClientReady, (c) => {
     ctx.logger.info("logged in", { tag: c.user.tag });
-    c.user.setActivity(`for @${c.user.username} mentions or /ask for help, /search for docs`, { type: ActivityType.Watching });
+    c.user.setActivity(`@${c.user.username} or /ask for help, /search for docs`, { type: ActivityType.Watching });
     for (const guildId of c.guilds.cache.keys()) registerIn(guildId);
     // Fill the member cache once: GUILD_CREATE only ships a slice of the member list, and a
     // member who isn't cached leaves as a partial: the leave log then has no join date or

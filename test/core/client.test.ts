@@ -87,7 +87,7 @@ test("sets the status to point at mentions, /ask and /search when ready", async 
       user: { tag: "Clanker#1", username: "Clanker", setActivity: (...args: unknown[]) => void activities.push(args) },
       guilds: { cache: new Map() },
     } as never);
-    expect(activities).toEqual([["for @Clanker mentions or /ask for help, /search for docs", { type: ActivityType.Watching }]]);
+    expect(activities).toEqual([["@Clanker or /ask for help, /search for docs", { type: ActivityType.Watching }]]);
   } finally {
     await client.destroy();
   }
