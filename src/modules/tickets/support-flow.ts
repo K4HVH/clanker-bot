@@ -143,6 +143,7 @@ export async function lookUpSupport(
     fetchImpl: ctx.fetch,
   });
   if (outcome.docs === null) {
+    ctx.logger.warn("docs answer lookup failed", { guildId });
     bumpSupportStat(ctx.db, guildId, "search_error");
     return { docs: null, helpUrl: outcome.helpUrl };
   }

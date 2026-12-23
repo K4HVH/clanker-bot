@@ -111,6 +111,9 @@ function requestBody(raw: string, fields: Record<string, unknown>): string {
   return body;
 }
 
+const DEFAULT_TIMEOUT_MS = 5000;
+const ANSWER_TIMEOUT_MS = 15_000;
+
 async function postJson(
   opts: { url: string; body: string; fetchImpl?: typeof fetch; timeoutMs?: number },
 ): Promise<unknown | null> {
@@ -121,7 +124,7 @@ async function postJson(
       method: "POST",
       headers: { "content-type": "application/json", accept: "application/json" },
       body: opts.body,
-      signal: AbortSignal.timeout(opts.timeoutMs ?? 5000),
+      signal: AbortSignal.timeout(opts.timeoutMs ?? DEFAULT_TIMEOUT_MS),
     });
   } catch {
     return null;
@@ -171,7 +174,7 @@ export async function askDocs(opts: {
   if (!opts.url) return fallback;
   const body = requestBody(opts.query, { limit: opts.limit });
   if (JSON.parse(body).query === "") return { docs: [], confident: false, helpUrl: fallback.helpUrl };
-  const raw = await postJson({ url: opts.url, body, fetchImpl: opts.fetchImpl, timeoutMs: opts.timeoutMs });
+  const raw = await postJson({ url: opts.url, body, fetchImpl: opts.fetchImpl, timeoutMs: opts.timeoutMs ?? ANSWER_TIMEOUT_MS });
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) return fallback;
   const b = raw as { results?: unknown; helpUrl?: unknown; confident?: unknown };
   if (!Array.isArray(b.results) || typeof b.confident !== "boolean") return fallback;
