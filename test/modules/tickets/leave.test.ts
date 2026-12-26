@@ -20,11 +20,13 @@ function setup() {
   const deleted: string[] = [];
   const fetched: string[] = [];
   const channels = new Map<string, ReturnType<typeof channel>>();
+  const fail = new Set<string>();
   const guild = {
     id: "g",
     channels: {
       fetch: async (id: string) => {
         fetched.push(id);
+        if (fail.has(id)) throw new Error("fetch failed");
         return channels.get(id) ?? null;
       },
     },
@@ -44,7 +46,7 @@ function setup() {
   const leave = async (id: string, bot = false) => {
     await listener!.handle(ctx, member(id, bot) as never);
   };
-  return { ctx, deleted, fetched, channels, leave };
+  return { ctx, deleted, fetched, channels, fail, leave };
 }
 
 test("leaving the server closes every open ticket the member opened", async () => {
@@ -122,4 +124,38 @@ test("a vanished ticket channel is reconciled", async () => {
   expect(row?.status).toBe("closed");
   expect(row?.closeReason).toBe("channel deleted");
   expect(row?.closedBy).toBe("bot");
+});
+
+test("a channel fetch error is reconciled", async () => {
+  const s = setup();
+  createTicket(s.ctx.db, { guildId: "g", channelId: "c1", openerId: "u1", subject: "one" });
+  s.fail.add("c1");
+
+  await s.leave("u1");
+
+  expect(s.deleted).toEqual([]);
+  const row = getTicketByChannel(s.ctx.db, "c1");
+  expect(row?.status).toBe("closed");
+  expect(row?.closeReason).toBe("channel deleted");
+});
+
+test("a failing close doesn't skip the member's other tickets", async () => {
+  const s = setup();
+  createTicket(s.ctx.db, { guildId: "g", channelId: "c1", openerId: "u1", subject: "one" });
+  createTicket(s.ctx.db, { guildId: "g", channelId: "c2", openerId: "u1", subject: "two" });
+  const broken = channel("c1", s.deleted);
+  broken.messages.fetch = async () => ({
+    size: 1,
+    values: () => {
+      throw new Error("boom");
+    },
+  });
+  s.channels.set("c1", broken);
+  s.channels.set("c2", channel("c2", s.deleted));
+
+  await s.leave("u1");
+
+  expect(getTicketByChannel(s.ctx.db, "c1")?.status).toBe("closed");
+  expect(getTicketByChannel(s.ctx.db, "c2")?.status).toBe("closed");
+  expect(s.deleted).toEqual(["Ticket #2 closed"]);
 });

@@ -38,7 +38,7 @@
 **Interfaces:**
 - Produces: `CONFIG_KEYS.ticketCloseOnLeave = "ticket_close_on_leave"`; `listOpenTicketsByUser(db: BotDatabase, guildId: string, openerId: string): TicketRecord[]`.
 
-- [ ] **Step 1: Write the failing test**
+- [x] **Step 1: Write the failing test**
 
 In `test/db/tickets.test.ts`, import `listOpenTicketsByUser` and extend the "open-ticket queries" test:
 
@@ -49,12 +49,12 @@ expect(listOpenTicketsByUser(db, "other", "u")).toEqual([]);
 expect(listOpenTicketsByUser(db, "g", "u").map((t) => t.channelId)).toEqual(["c2"]);
 ```
 
-- [ ] **Step 2: Run test to verify it fails**
+- [x] **Step 2: Run test to verify it fails**
 
 Run: `bun test test/db/tickets.test.ts`
 Expected: FAIL, `listOpenTicketsByUser` is not exported.
 
-- [ ] **Step 3: Implement the query in `src/db/tickets.ts`**
+- [x] **Step 3: Implement the query in `src/db/tickets.ts`**
 
 ```ts
 export function listOpenTicketsByUser(db: BotDatabase, guildId: string, openerId: string): TicketRecord[];
@@ -62,20 +62,20 @@ export function listOpenTicketsByUser(db: BotDatabase, guildId: string, openerId
 
 Select `COLUMNS` from `tickets` where `guild_id = ? AND opener_id = ? AND status = 'open'`, ordered by `ticket_number ASC`.
 
-- [ ] **Step 4: Add the setting in `src/lib/config.ts`**
+- [x] **Step 4: Add the setting in `src/lib/config.ts`**
 
-Add `ticketCloseOnLeave: "ticket_close_on_leave"` beside `ticketInactivityHours`. Add to `REGISTRY` in the `tickets` category:
+Add `ticketCloseOnLeave: "ticket_close_on_leave"` beside `ticketInactivityHours`. Add to `REGISTRY` in the `ticket-closing` category (`Ticket Closing`), moving the close-related ticket settings there because `Tickets` hits Discord's 40-component page cap:
 
 ```ts
 { key: K.ticketCloseOnLeave, category: "tickets", type: "bool", default: true, label: "Auto-close when the opener leaves", description: "Close every open ticket when the member who opened it leaves the server (including kicks and bans)." }
 ```
 
-- [ ] **Step 5: Run tests and typecheck to verify they pass**
+- [x] **Step 5: Run tests and typecheck to verify they pass**
 
 Run: `bun test test/db/tickets.test.ts test/lib/config.test.ts && bun run typecheck`
 Expected: PASS and no type errors.
 
-- [ ] **Step 6: Commit**
+- [x] **Step 6: Commit**
 
 ```bash
 git add src/lib/config.ts src/db/tickets.ts test/db/tickets.test.ts
@@ -94,7 +94,7 @@ git commit -m "tickets: add leave auto-close setting and open-ticket query"
 **Interfaces:**
 - Consumes: `CONFIG_KEYS.ticketCloseOnLeave`, `listOpenTicketsByUser` from Task 1; existing `closeTicketFlow` and `reconcileGone` in `src/modules/tickets/index.ts`.
 
-- [ ] **Step 1: Write the failing test**
+- [x] **Step 1: Write the failing test**
 
 Create `test/modules/tickets/leave.test.ts` with a fake guild/member/channel and `silentContext()`. Create two open tickets for `u1` and one for `u2` via `createTicket`, find the `Events.GuildMemberRemove` listener in `ticketsModule.listeners`, and call `handle(ctx, member)`. Assert:
 
@@ -107,12 +107,12 @@ Create `test/modules/tickets/leave.test.ts` with a fake guild/member/channel and
 
 Fake channel needs `id`, `isTextBased: () => true`, `messages: { fetch: async () => ({ size: 0, values: () => [][Symbol.iterator]() }) }`, `delete: async (reason?: string) => void deleted.push(...)`. Fake guild needs `id: "g"`, `client: { user: { id: "bot" }, users: { fetch: async () => { throw new Error("none"); } } }`, `channels: { fetch: async (id) => channelById.get(id) ?? null }`.
 
-- [ ] **Step 2: Run test to verify it fails**
+- [x] **Step 2: Run test to verify it fails**
 
 Run: `bun test test/modules/tickets/leave.test.ts`
 Expected: FAIL, no `GuildMemberRemove` listener.
 
-- [ ] **Step 3: Implement the listener in `src/modules/tickets/index.ts`**
+- [x] **Step 3: Implement the listener in `src/modules/tickets/index.ts`**
 
 ```ts
 const onMemberLeave: Listener<Events.GuildMemberRemove> = {
@@ -141,16 +141,16 @@ const onMemberLeave: Listener<Events.GuildMemberRemove> = {
 
 Add `onMemberLeave` to `ticketsModule.listeners`.
 
-- [ ] **Step 4: Update `README.md`**
+- [x] **Step 4: Update `README.md`**
 
 Add the leave auto-close (default on) to the Tickets bullet, and bump the settings count on the Categories line from 101 to the new `REGISTRY` length.
 
-- [ ] **Step 5: Run tests and typecheck to verify they pass**
+- [x] **Step 5: Run tests and typecheck to verify they pass**
 
 Run: `bun test test/modules/tickets/leave.test.ts && bun test && bun run typecheck`
 Expected: all PASS, no type errors.
 
-- [ ] **Step 6: Commit**
+- [x] **Step 6: Commit**
 
 ```bash
 git add src/modules/tickets/index.ts README.md test/modules/tickets/leave.test.ts

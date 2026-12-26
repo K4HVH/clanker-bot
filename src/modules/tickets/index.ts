@@ -851,19 +851,26 @@ const onMemberLeave: Listener<Events.GuildMemberRemove> = {
     if (member.user.bot) return;
     if (!ctx.config.getEffective<boolean>(member.guild.id, CONFIG_KEYS.ticketCloseOnLeave)) return;
     for (const ticket of listOpenTicketsByUser(ctx.db, member.guild.id, member.id)) {
-      const channel = await member.guild.channels.fetch(ticket.channelId).catch(() => null);
-      if (!channel || !channel.isTextBased()) {
-        reconcileGone(ctx, ticket.channelId, member.guild.client.user?.id ?? "system", Date.now());
-        continue;
+      try {
+        const channel = await member.guild.channels.fetch(ticket.channelId).catch(() => null);
+        if (!channel || !channel.isTextBased()) {
+          reconcileGone(ctx, ticket.channelId, member.guild.client.user?.id ?? "system", Date.now());
+          continue;
+        }
+        await closeTicketFlow(
+          ctx,
+          member.guild,
+          channel,
+          ticket,
+          member.guild.client.user?.id ?? "system",
+          "Opener left the server",
+        );
+      } catch (error) {
+        ctx.logger.error("ticket: closing a ticket on member leave failed", {
+          channelId: ticket.channelId,
+          error: error instanceof Error ? error.message : String(error),
+        });
       }
-      await closeTicketFlow(
-        ctx,
-        member.guild,
-        channel,
-        ticket,
-        member.guild.client.user?.id ?? "system",
-        "Opener left the server",
-      );
     }
   },
 };
