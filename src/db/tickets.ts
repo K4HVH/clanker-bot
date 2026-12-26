@@ -106,6 +106,20 @@ export function listOpenTickets(db: BotDatabase): TicketRecord[] {
   return many<TicketRecord>(db, `SELECT ${COLUMNS} FROM tickets WHERE status = 'open'`);
 }
 
+export function listOpenTicketsByUser(
+  db: BotDatabase,
+  guildId: string,
+  openerId: string,
+): TicketRecord[] {
+  return many<TicketRecord>(
+    db,
+    `SELECT ${COLUMNS} FROM tickets WHERE guild_id = ? AND opener_id = ? AND status = 'open'
+     ORDER BY ticket_number ASC`,
+    guildId,
+    openerId,
+  );
+}
+
 // Hold a ticket open: while set, the inactivity scan skips it entirely (no warning,
 // no auto-close). Only meaningful while open, so a closed row is left alone.
 export function setTicketHold(db: BotDatabase, channelId: string, hold: boolean): boolean {

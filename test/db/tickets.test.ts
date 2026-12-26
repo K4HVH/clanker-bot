@@ -7,6 +7,7 @@ import {
   getTicketByChannel,
   getTicketByNumber,
   listOpenTickets,
+  listOpenTicketsByUser,
   setTicketHold,
   setTicketTranscript,
 } from "../../src/db/tickets";
@@ -97,8 +98,11 @@ test("open-ticket queries: count, first, list", () => {
   expect(countOpenTicketsByUser(db, "g", "u")).toBe(2);
   expect(firstOpenTicketByUser(db, "g", "u")?.channelId).toBe("c1");
   expect(listOpenTickets(db)).toHaveLength(3);
+  expect(listOpenTicketsByUser(db, "g", "u").map((t) => t.channelId)).toEqual(["c1", "c2"]);
+  expect(listOpenTicketsByUser(db, "other", "u")).toEqual([]);
 
   beginClose(db, "c1", "u", null, 1);
   expect(countOpenTicketsByUser(db, "g", "u")).toBe(1);
   expect(firstOpenTicketByUser(db, "g", "u")?.channelId).toBe("c2");
+  expect(listOpenTicketsByUser(db, "g", "u").map((t) => t.channelId)).toEqual(["c2"]);
 });
