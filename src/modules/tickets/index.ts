@@ -28,6 +28,7 @@ import {
   getTicketByChannel,
   getTicketByNumber,
   listOpenTickets,
+  listOpenTicketsByUser,
   setTicketHold,
   setTicketTranscript,
   type TicketRecord,
@@ -844,6 +845,29 @@ const onChannelDelete: Listener<Events.ChannelDelete> = {
   },
 };
 
+const onMemberLeave: Listener<Events.GuildMemberRemove> = {
+  event: Events.GuildMemberRemove,
+  async handle(ctx, member) {
+    if (member.user.bot) return;
+    if (!ctx.config.getEffective<boolean>(member.guild.id, CONFIG_KEYS.ticketCloseOnLeave)) return;
+    for (const ticket of listOpenTicketsByUser(ctx.db, member.guild.id, member.id)) {
+      const channel = await member.guild.channels.fetch(ticket.channelId).catch(() => null);
+      if (!channel || !channel.isTextBased()) {
+        reconcileGone(ctx, ticket.channelId, member.guild.client.user?.id ?? "system", Date.now());
+        continue;
+      }
+      await closeTicketFlow(
+        ctx,
+        member.guild,
+        channel,
+        ticket,
+        member.guild.client.user?.id ?? "system",
+        "Opener left the server",
+      );
+    }
+  },
+};
+
 const onReady: Listener<Events.ClientReady> = {
   event: Events.ClientReady,
   once: true,
@@ -953,7 +977,7 @@ export const ticketsModule: BotModule = {
       },
     }),
   ],
-  listeners: [onMessage, onChannelDelete, onReady] as Listener[],
+  listeners: [onMessage, onChannelDelete, onMemberLeave, onReady] as Listener[],
   components: [
     ...checkComponents(openTicketFlow),
     ...supportComponents,

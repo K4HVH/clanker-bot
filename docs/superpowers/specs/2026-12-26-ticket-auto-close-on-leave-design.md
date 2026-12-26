@@ -46,8 +46,9 @@ Non-goals:
 ## Design
 
 - Config: add `ticketCloseOnLeave: "ticket_close_on_leave"` to `CONFIG_KEYS` and a
-  bool setting under the `tickets` category, default `true`, label
-  `Auto-close when the opener leaves`.
+  bool setting under a new `ticket-closing` category (`Ticket Closing`), default
+  `true`, label `Auto-close when the opener leaves`. The close-related settings move
+  there from `Tickets`, which is at Discord's 40-component page cap.
 - Database: add `listOpenTicketsByUser(db, guildId, openerId)` in `src/db/tickets.ts`.
 - Tickets module: add a `GuildMemberRemove` listener that returns when the member is a
   bot or the setting is off. For each ticket returned, fetch the guild and channel; if
